@@ -58,10 +58,10 @@ public class CommandHandler {
         emCommand.registerCommand(new LootPreviewCommand(false, true));
         emCommand.registerCommand(new LootPreviewCommand(true, false));
         emCommand.registerCommand(new LootPreviewCommand(true, true));
-        emCommand.registerCommand(new MoneyAddCommand());
-        emCommand.registerCommand(new MoneyAddAllCommand());
-        emCommand.registerCommand(new MoneySetCommand());
-        emCommand.registerCommand(new MoneyCheckPlayerCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneyAddCommand()); }
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneyAddAllCommand()); }
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneySetCommand()); }
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneyCheckPlayerCommand()); }
         emCommand.registerCommand(new UnbindForceCommand());
         emCommand.registerCommand(new UnbindForceAllCommand());
         emCommand.registerCommand(new FireballCommand());
@@ -72,14 +72,14 @@ public class CommandHandler {
         emCommand.registerCommand(new LanguageCommand());
         emCommand.registerCommand(new PlaceWormholeCommand());
         emCommand.registerCommand(new LootStats());
-        emCommand.registerCommand(new ShopProceduralOtherCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new ShopProceduralOtherCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new ShopCustomOtherCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new ShopSellOtherCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestBypassCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestCompleteCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestCompleteQuestCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestResetCommand()); }
-        emCommand.registerCommand(new QuestFailCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestFailCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestResetAllCommand()); }
         emCommand.registerCommand(new TransitiveBlocksCancelCommand());
         emCommand.registerCommand(new TransitiveBlocksRegisterCommand());
@@ -91,7 +91,7 @@ public class CommandHandler {
         emCommand.registerCommand(new SpawnEliteAtCommand());
         emCommand.registerCommand(new DiscordMessageCommand());
         emCommand.registerCommand(new DiscordCommand());
-        emCommand.registerCommand(new MoneyRemoveCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneyRemoveCommand()); }
         emCommand.registerCommand(new ProtectionBypassCommand());
         emCommand.registerCommand(new FirstTimeSetupCommand());
         emCommand.registerCommand(new DebugCommand());
@@ -134,18 +134,18 @@ public class CommandHandler {
         emCommand.registerCommand(new ShareItemCommand());
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new ShopDynamicCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new ShopCustomCommand()); }
-        emCommand.registerCommand(new RepairCommand());
-        emCommand.registerCommand(new EnchantCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new RepairCommand()); }
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new EnchantCommand()); }
         emCommand.registerCommand(new EliteScrollCommand());
         emCommand.registerCommand(new ScrollGetCommand());
         emCommand.registerCommand(new ScrollGiveCommand());
         emCommand.registerCommand(new UnbindCommand());
-        emCommand.registerCommand(new MoneyCheckCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new MoneyCheckCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestAcceptCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestCheckCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestTrackCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestLeaveCommand()); }
-        emCommand.registerCommand(new QuestLeaveConfirmedCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new QuestLeaveConfirmedCommand()); }
         emCommand.registerCommand(new SkillSetCommand());
         emCommand.registerCommand(new SkillSetAllCommand());
         emCommand.registerCommand(new SkillCheckCommand());
@@ -161,9 +161,9 @@ public class CommandHandler {
         emCommand.registerCommand(new DungeonTeleportDialogCommand());
         emCommand.registerCommand(new TeleportsDialogCommand());
         emCommand.registerCommand(new TrackBossCommand());
-        emCommand.registerCommand(new PayCommand());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.economiaPropiaActiva()) { emCommand.registerCommand(new PayCommand()); }
         if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.arenasYDungeonsActivas()) { emCommand.registerCommand(new AdventurersGuildArgCommand()); }
-        emCommand.registerCommand(new NPCQuestList());
+        if (com.magmaguy.elitemobs.integrations.drakes.DrakesStandaloneModules.misionesPropiasActivas()) { emCommand.registerCommand(new NPCQuestList()); }
         emCommand.registerCommand(new PartyCreateCommand());
         emCommand.registerCommand(new PartyInviteCommand());
         emCommand.registerCommand(new PartyMenuCommand());

@@ -2,6 +2,7 @@ package com.magmaguy.elitemobs.integrations.drakes;
 
 import com.magmaguy.elitemobs.api.drakes.DrakesEliteMobsBridge;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -13,13 +14,15 @@ public final class DrakesBridgeBootstrap {
     private static DrakesEliteMenu eliteMenu;
     private static DrakesSlimefunLootListener slimefunLootListener;
 
+    private static DrakesZoneOptInService optInService;
+
     private DrakesBridgeBootstrap() {
     }
 
     public static void register(JavaPlugin plugin) {
         shutdown(plugin);
         DrakesBridgeConfig config = DrakesBridgeConfig.load(plugin);
-        DrakesZoneOptInService optInService = new DrakesZoneOptInService(plugin);
+        optInService = new DrakesZoneOptInService(plugin);
         provider = new DrakesEliteMobsBridgeImpl(plugin, config);
         eliteMenu = new DrakesEliteMenu(optInService);
         modalityListener = new DrakesModalityListener(optInService, eliteMenu);
@@ -33,6 +36,11 @@ public final class DrakesBridgeBootstrap {
         plugin.getLogger().info("[DrakesBridge] " + (config.enabled() ? "enabled" : "disabled by config")
                 + " | modalityFilter=" + DrakesModalityFilter.isEnabled()
                 + " | optInGui=enabled | slimefunLoot=enabled");
+    }
+
+    /** Checked before a natural mob is converted, so a closed zone leaves the vanilla mob untouched. */
+    public static boolean spawnAllowedAt(Location location) {
+        return optInService == null || !DrakesModalityFilter.isEnabled() || optInService.isSpawnAllowedAt(location);
     }
 
     public static void shutdown(JavaPlugin plugin) {

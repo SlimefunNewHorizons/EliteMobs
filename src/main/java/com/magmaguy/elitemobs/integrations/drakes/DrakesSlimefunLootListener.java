@@ -30,7 +30,7 @@ final class DrakesSlimefunLootListener implements Listener {
     private double naturalChance = 0.08;
     private double bossChance = 0.35;
     private int maxDrops = 1;
-    private Set<String> excludedWorldPrefixes = Set.of("clasico", "towny", "spawnwarps", "lobby", "apuestas", "casino");
+    private Set<String> excludedWorldPrefixes = Set.of("clasico", "towny", "spawnwarps", "lobby", "apuestas", "casino", "mvgam", "feria", "salondejuegos");
     private Set<String> blockedPatterns = Set.of("VENTUS", "INFINITY", "QUANTUM", "SOLAR_GENERATOR_4", "ENERGIZED_CAPACITOR", "REINFORCED_ALLOY", "VOID_BIT", "NETHER_STAR");
     private List<String> itemPool = List.of();
     private Method getByIdMethod;
@@ -116,7 +116,7 @@ final class DrakesSlimefunLootListener implements Listener {
         if (!enabled || itemPool.isEmpty() || getByIdMethod == null || getItemMethod == null) return;
         if (event.getEntity() == null || event.getEntity().getWorld() == null) return;
         String worldName = event.getEntity().getWorld().getName();
-        if (!isAllowedWorld(worldName)) return;
+        if (!isAllowedWorld(worldName) || !DrakesModalityFilter.isSpawnCapable(worldName)) return;
 
         boolean isCustomBoss = event.getEliteEntity() != null
                 && event.getEliteEntity().getClass().getSimpleName().toLowerCase(Locale.ROOT).contains("customboss");

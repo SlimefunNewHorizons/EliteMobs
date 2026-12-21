@@ -31,7 +31,7 @@ public class ValidWorldsConfig extends ConfigurationFile {
     public static void addWorld(String worldName) {
         if (instance.fileConfiguration.contains("validWorlds." + worldName)) return;
 
-        boolean allowed = DrakesModalityFilter.isWorldAllowed(worldName);
+        boolean allowed = DrakesModalityFilter.isSpawnCapable(worldName);
         ConfigurationEngine.setBoolean(
                 List.of("Whether elites will spawn in this world."),
                 instance.fileConfiguration, "validWorlds." + worldName, allowed);
@@ -60,7 +60,7 @@ public class ValidWorldsConfig extends ConfigurationFile {
                 fileConfiguration, "disableEliteItemPowersInInvalidWorlds", DrakesModalityFilter.disableItemPowersInBlockedWorlds());
 
         for (World world : Bukkit.getWorlds()) {
-            boolean allowed = DrakesModalityFilter.isWorldAllowed(world.getName());
+            boolean allowed = DrakesModalityFilter.isSpawnCapable(world.getName());
             ConfigurationEngine.setBoolean(fileConfiguration, "validWorlds." + world.getName(), allowed);
             if (!allowed) {
                 fileConfiguration.set("validWorlds." + world.getName(), false);

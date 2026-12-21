@@ -71,4 +71,16 @@ class DrakesModalityFilterTest {
         assertTrue(loot.isAllowedWorld("world"));
         assertTrue(loot.isAllowedWorld("bskyblock_world"));
     }
+
+    @Test
+    void liveDallasWorldNamesGetTheRightMode() {
+        DrakesModalityFilter.resetDefaults();
+        for (String world : new String[]{"bskyblock_world", "oneblock_world", "onechunk_world_nether", "towny_world"}) {
+            assertEquals(DrakesModalityFilter.WorldMode.OPT_IN_ONLY, DrakesModalityFilter.modeOf(world), world);
+            assertTrue(DrakesModalityFilter.isSpawnCapable(world), world);
+        }
+        for (String world : new String[]{"clasico_the_end", "spawnwarps", "mvgam_casino", "feria", "salondejuegos"}) {
+            assertFalse(DrakesModalityFilter.isSpawnCapable(world), world);
+        }
+    }
 }

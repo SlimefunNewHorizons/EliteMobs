@@ -114,18 +114,12 @@ public final class DrakesZoneOptInService {
             Optional<ZoneInfo> town = resolveTownyZone(location, viewer);
             if (town.isPresent()) return town;
         }
-        if (worldLower.startsWith("bskyblock") || worldLower.startsWith("aoneblock")) {
+        if (worldLower.startsWith("bskyblock") || worldLower.startsWith("aoneblock")
+                || worldLower.startsWith("oneblock") || worldLower.startsWith("onechunk")) {
             Optional<ZoneInfo> island = resolveBentoBoxZone(location, viewer);
             if (island.isPresent()) return island;
         }
-        Optional<ZoneInfo> wg = resolveWorldGuardZone(location, viewer);
-        if (wg.isPresent()) return wg;
-
-        if (worldLower.startsWith("onechunk") && viewer != null) {
-            String key = worldLower + ":chunk_" + location.getChunk().getX() + "_" + location.getChunk().getZ();
-            return Optional.of(new ZoneInfo(key, "Chunk " + location.getChunk().getX() + "," + location.getChunk().getZ(), "OneChunk", false));
-        }
-        return Optional.empty();
+        return resolveWorldGuardZone(location, viewer);
     }
 
     private Optional<ZoneInfo> resolveTownyZone(Location loc, Player viewer) {
@@ -167,8 +161,9 @@ public final class DrakesZoneOptInService {
                 owns = viewer.getUniqueId().equals(ownerUuid);
             }
             String key = loc.getWorld().getName().toLowerCase(Locale.ROOT) + ":island_" + uniqueId.toLowerCase(Locale.ROOT);
-            String label = loc.getWorld().getName().toLowerCase(Locale.ROOT).startsWith("aoneblock")
-                    ? "Isla OneBlock" : "Isla SkyBlock";
+            String lower = loc.getWorld().getName().toLowerCase(Locale.ROOT);
+            String label = lower.startsWith("onechunk") ? "Isla OneChunk"
+                    : lower.contains("oneblock") ? "Isla OneBlock" : "Isla SkyBlock";
             return Optional.of(new ZoneInfo(key, label, "BentoBox", owns));
         } catch (Throwable ignored) {
             return Optional.empty();
@@ -189,6 +184,9 @@ public final class DrakesZoneOptInService {
             Object regionSet = getApplicable.invoke(query, weLoc);
             @SuppressWarnings("unchecked")
             Iterable<Object> regions = (Iterable<Object>) regionSet;
+            // The player's own region wins in the menu; without a viewer an opted-out region wins.
+            ZoneInfo first = null;
+            ZoneInfo optedIn = null;
             for (Object region : regions) {
                 String id = String.valueOf(region.getClass().getMethod("getId").invoke(region));
                 if ("__global__".equalsIgnoreCase(id)) continue;
@@ -200,9 +198,16 @@ public final class DrakesZoneOptInService {
                     owns = Boolean.TRUE.equals(contains);
                 }
                 String key = loc.getWorld().getName().toLowerCase(Locale.ROOT) + ":wg_" + id.toLowerCase(Locale.ROOT);
-                return Optional.of(new ZoneInfo(key, "Region: " + id, "WorldGuard", owns));
+                ZoneInfo zone = new ZoneInfo(key, "Region: " + id, "WorldGuard", owns);
+                if (owns) return Optional.of(zone);
+                if (first == null) first = zone;
+                if (viewer == null) {
+                    Optional<Boolean> override = getZoneOverride(key);
+                    if (override.isPresent() && !override.get()) return Optional.of(zone);
+                    if (override.isPresent() && optedIn == null) optedIn = zone;
+                }
             }
-            return Optional.empty();
+            return Optional.ofNullable(optedIn != null ? optedIn : first);
         } catch (Throwable ignored) {
             return Optional.empty();
         }

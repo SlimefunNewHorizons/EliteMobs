@@ -28,10 +28,10 @@ public final class DrakesModalityFilter {
             "world", "boss_arena", "drakes_bosses", "em_"
     );
     private static final Set<String> DEFAULT_OPT_IN = Set.of(
-            "bskyblock", "aoneblock", "onechunk", "towny"
+            "bskyblock", "aoneblock", "oneblock", "onechunk", "towny"
     );
     private static final Set<String> DEFAULT_LOCKED_BLOCKED = Set.of(
-            "clasico", "spawnwarps", "lobby", "apuestas", "casino"
+            "clasico", "spawnwarps", "lobby", "apuestas", "casino", "mvgam", "feria", "salondejuegos"
     );
 
     private static volatile boolean enabled = true;
@@ -122,6 +122,11 @@ public final class DrakesModalityFilter {
 
     public static boolean isWorldAllowed(String worldName) {
         return modeOf(worldName) == WorldMode.ALLOWED_DEFAULT;
+    }
+
+    /** Elites can exist here, by default or through a zone opt-in; the zone decides per spawn. */
+    public static boolean isSpawnCapable(String worldName) {
+        return modeOf(worldName) != WorldMode.LOCKED_BLOCKED;
     }
 
     public static boolean isMenuAllowed(String worldName) {

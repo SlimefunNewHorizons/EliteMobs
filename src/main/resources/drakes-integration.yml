@@ -45,6 +45,7 @@ modality-filter:
   opt-in-world-prefixes:
     - bskyblock
     - aoneblock
+    - oneblock
     - onechunk
     - towny
   locked-blocked-world-prefixes:
@@ -53,6 +54,9 @@ modality-filter:
     - lobby
     - apuestas
     - casino
+    - mvgam
+    - feria
+    - salondejuegos
 
 # Bundled DrakesCraft custom bosses pack (installed into plugins/EliteMobs/custombosses/ if missing).
 drakes-boss-pack:
@@ -80,6 +84,9 @@ slimefun-loot:
     - lobby
     - apuestas
     - casino
+    - mvgam
+    - feria
+    - salondejuegos
   # Hard safety blacklist: any item ID containing one of these tokens is rejected.
   blocked-patterns:
     - VENTUS

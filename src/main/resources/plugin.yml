@@ -24,6 +24,9 @@ softdepend:
 - DrakesBosses
 - DiosesDrakes
 - MultiverseCreatures
+- Slimefun
+- BentoBox
+- Towny
 
 commands:
   elitemobs:

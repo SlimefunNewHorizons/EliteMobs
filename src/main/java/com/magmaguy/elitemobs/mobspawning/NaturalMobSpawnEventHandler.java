@@ -206,6 +206,7 @@ public class NaturalMobSpawnEventHandler implements Listener {
                 !MobCombatSettingsConfig.isDoSpawnersSpawnEliteMobs() ||
                 event.getSpawnReason() != NATURAL && DefaultConfig.isDoStrictSpawningRules()) return false;
         if (PeaceBannerManager.isProtected(event.getLocation())) return false;
+        if (!com.magmaguy.elitemobs.integrations.drakes.DrakesBridgeBootstrap.spawnAllowedAt(event.getLocation())) return false;
 
         if (event.getEntity().getType().equals(EntityType.BEE)
                 || event.getEntity().getType().equals(EntityType.VEX)
