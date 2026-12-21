@@ -10,6 +10,8 @@ public final class DrakesBridgeBootstrap {
 
     private static DrakesEliteMobsBridgeImpl provider;
     private static DrakesModalityListener modalityListener;
+    private static DrakesEliteMenu eliteMenu;
+    private static DrakesSlimefunLootListener slimefunLootListener;
 
     private DrakesBridgeBootstrap() {
     }
@@ -17,13 +19,20 @@ public final class DrakesBridgeBootstrap {
     public static void register(JavaPlugin plugin) {
         shutdown(plugin);
         DrakesBridgeConfig config = DrakesBridgeConfig.load(plugin);
+        DrakesZoneOptInService optInService = new DrakesZoneOptInService(plugin);
         provider = new DrakesEliteMobsBridgeImpl(plugin, config);
-        modalityListener = new DrakesModalityListener();
+        eliteMenu = new DrakesEliteMenu(optInService);
+        modalityListener = new DrakesModalityListener(optInService, eliteMenu);
+        slimefunLootListener = new DrakesSlimefunLootListener(plugin);
+
         Bukkit.getServicesManager().register(DrakesEliteMobsBridge.class, provider, plugin, ServicePriority.Normal);
         Bukkit.getPluginManager().registerEvents(provider, plugin);
+        Bukkit.getPluginManager().registerEvents(eliteMenu, plugin);
         Bukkit.getPluginManager().registerEvents(modalityListener, plugin);
+        Bukkit.getPluginManager().registerEvents(slimefunLootListener, plugin);
         plugin.getLogger().info("[DrakesBridge] " + (config.enabled() ? "enabled" : "disabled by config")
-                + " | modalityFilter=" + DrakesModalityFilter.isEnabled());
+                + " | modalityFilter=" + DrakesModalityFilter.isEnabled()
+                + " | optInGui=enabled | slimefunLoot=enabled");
     }
 
     public static void shutdown(JavaPlugin plugin) {
@@ -32,9 +41,17 @@ public final class DrakesBridgeBootstrap {
             HandlerList.unregisterAll(provider);
             provider = null;
         }
+        if (eliteMenu != null) {
+            HandlerList.unregisterAll(eliteMenu);
+            eliteMenu = null;
+        }
         if (modalityListener != null) {
             HandlerList.unregisterAll(modalityListener);
             modalityListener = null;
+        }
+        if (slimefunLootListener != null) {
+            HandlerList.unregisterAll(slimefunLootListener);
+            slimefunLootListener = null;
         }
     }
 }

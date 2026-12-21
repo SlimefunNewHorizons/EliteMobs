@@ -29,8 +29,10 @@ allowed-world-prefixes:
 allowed-templates:
   - drakes_*
 
-# Modality isolation filter: keeps Clasico, Towny, Lobby, SkyBlock, OneBlock,
-# OneChunk, and Gambling strictly clean of EliteMobs spawns, gear powers, and commands.
+# Modality isolation & player zone opt-in:
+# - locked-blocked-world-prefixes: strictly blocked (Clasico remains 100% vanilla, Lobby/Gambling clean).
+# - allowed-world-prefixes: enabled by default (owners can still toggle their own claim/region off).
+# - opt-in-world-prefixes: disabled by default, island/town/claim owners may opt-in via /drakeselite or /em menu.
 modality-filter:
   enabled: true
   disable-item-powers-in-blocked-worlds: true
@@ -40,17 +42,76 @@ modality-filter:
     - boss_arena
     - drakes_bosses
     - em_
-  blocked-world-prefixes:
-    - clasico
-    - towny
-    - spawnwarps
-    - lobby
+  opt-in-world-prefixes:
     - bskyblock
     - aoneblock
     - onechunk
+    - towny
+  locked-blocked-world-prefixes:
+    - clasico
+    - spawnwarps
+    - lobby
     - apuestas
     - casino
 
 # Bundled DrakesCraft custom bosses pack (installed into plugins/EliteMobs/custombosses/ if missing).
 drakes-boss-pack:
   auto-install: true
+
+# Default PvE, arena, and boss balance tuning for DrakesCraft.
+pve-defaults:
+  natural-spawns-in-survival: true
+  arena-enabled: true
+  dungeons-enabled: true
+  max-mob-level-soft-cap: 50
+  prevent-elite-griefing: true
+
+# Balanced Slimefun bonus loot on EliteMobs deaths (never in Clasico, Towny, Lobby, or Gambling).
+slimefun-loot:
+  enabled: true
+  natural-elite-chance: 0.08
+  boss-chance: 0.35
+  max-drops-per-kill: 1
+  # Worlds where Slimefun bonus loot is never allowed (even if opt-in is active).
+  excluded-world-prefixes:
+    - clasico
+    - towny
+    - spawnwarps
+    - lobby
+    - apuestas
+    - casino
+  # Hard safety blacklist: any item ID containing one of these tokens is rejected.
+  blocked-patterns:
+    - VENTUS
+    - INFINITY
+    - QUANTUM
+    - SOLAR_GENERATOR_4
+    - ENERGIZED_CAPACITOR
+    - REINFORCED_ALLOY
+    - VOID_BIT
+    - NETHER_STAR
+  # Safe mid-tier pool: dusts, mid alloys/ingots, basic components, and occasional basic machines.
+  items:
+    - IRON_DUST
+    - COPPER_DUST
+    - GOLD_DUST
+    - TIN_DUST
+    - ZINC_DUST
+    - ALUMINUM_DUST
+    - LEAD_DUST
+    - SILVER_DUST
+    - MAGNESIUM_DUST
+    - COPPER_INGOT
+    - TIN_INGOT
+    - SILVER_INGOT
+    - BRONZE_INGOT
+    - BRASS_INGOT
+    - DURALUMIN_INGOT
+    - STEEL_INGOT
+    - SOLDER_INGOT
+    - COPPER_WIRE
+    - HEATING_COIL
+    - ELECTRIC_MOTOR
+    - BASIC_CIRCUIT_BOARD
+    - ELECTRIC_FURNACE
+    - ELECTRIC_ORE_GRINDER
