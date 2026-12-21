@@ -1,11 +1,12 @@
 package com.magmaguy.elitemobs.powers.scripts.caching;
 
+import com.magmaguy.elitemobs.config.translations.TranslationsConfig;
 import com.magmaguy.elitemobs.powers.scripts.enums.ActionType;
 import com.magmaguy.elitemobs.powers.scripts.enums.WeatherType;
 import com.magmaguy.elitemobs.powers.scripts.primitives.ScriptFloat;
 import com.magmaguy.elitemobs.powers.scripts.primitives.ScriptInteger;
-import com.magmaguy.elitemobs.powers.scripts.primitives.ScriptVector;
 import com.magmaguy.elitemobs.utils.PotionEffectTypeUtil;
+import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
 import org.bukkit.Color;
@@ -95,8 +96,6 @@ public class ScriptActionBlueprint {
     @Getter
     private boolean invulnerable = true;
     @Getter
-    private ScriptVector offset = new ScriptVector(new ScriptFloat(0), new ScriptFloat(0), new ScriptFloat(0));
-    @Getter
     private List<String> tags;
     @Getter
     private ScriptInteger time = new ScriptInteger(0);
@@ -122,13 +121,46 @@ public class ScriptActionBlueprint {
         this.scriptName = scriptName;
         this.scriptFilename = scriptFilename;
         processMapList(entry);
-        conditionsBlueprint = new ScriptConditionsBlueprint((Map<String, Object>) entry.get("Conditions"), scriptName, scriptFilename);
+        translateText(entry);
+        if (conditionsBlueprint == null)
+            conditionsBlueprint = new ScriptConditionsBlueprint((Map<?, ?>) null, scriptName, scriptFilename);
         if (scriptTargets == null) scriptTargets = new ScriptTargetsBlueprint(entry, scriptName, scriptFilename);
         if (actionType == ActionType.SPAWN_PARTICLE &&
                 scriptTargets.isZoneTarget() &&
                 scriptTargets.getCoverage().getValue() == 1D &&
                 !scriptTargets.isCustomCoverage())
             scriptTargets.setCoverage(.3f);
+    }
+
+    /**
+     * Content package imports overwrite the files these lines live in, so they are translated by their English rather
+     * than by a field in the file. See {@link TranslationsConfig#translateText(String)}.
+     */
+    private void translateText(Map<?, ?> entry) {
+        if (actionType == null) return;
+        switch (actionType) {
+            case MESSAGE, ACTION_BAR_MESSAGE, BOSS_BAR_MESSAGE -> sValue = translated(entry, "svalue", sValue);
+            case TITLE_MESSAGE -> {
+                title = translated(entry, "title", title);
+                subtitle = translated(entry, "subtitle", subtitle);
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Looks the line up as the author wrote it, because {@code parseString} has already converted its colours, and
+     * converts a translation the same way.
+     */
+    private static String translated(Map<?, ?> entry, String key, String parsed) {
+        for (Map.Entry<?, ?> field : entry.entrySet()) {
+            if (!(field.getKey() instanceof String name) || !name.equalsIgnoreCase(key) || field.getValue() == null) continue;
+            String authored = field.getValue() + "";
+            String translated = TranslationsConfig.translateText(authored);
+            return translated.equals(authored) ? parsed : ChatColorConverter.convert(translated);
+        }
+        return parsed;
     }
 
     private void processMapList(Map<?, ?> entry) {
@@ -153,8 +185,11 @@ public class ScriptActionBlueprint {
             }
             case "scripts" -> scripts = parseStringList(key, value, scriptName);
             case "landingscripts" -> landingScripts = parseStringList(key, value, scriptName);
-            case "conditions" ->
-                    conditionsBlueprint = new ScriptConditionsBlueprint((Map<?, ?>) value, scriptName, scriptFilename);
+            case "conditions" -> {
+                if (conditionsBlueprint != null)
+                    throw new IllegalArgumentException("Duplicate conditions section in script " + scriptName + " in " + scriptFilename);
+                conditionsBlueprint = new ScriptConditionsBlueprint((Map<?, ?>) value, scriptName, scriptFilename);
+            }
             case "times" -> times = parseScriptInteger(key, value, scriptName);
             case "repeatevery" -> repeatEvery = parseScriptInteger(key, value, scriptName);
             case "particles" ->
@@ -180,7 +215,8 @@ public class ScriptActionBlueprint {
             case "fireworkeffects" -> fireworkEffects = parseEnumListList(key, value, FireworkColor.class, scriptName);
             case "power" -> power = parseScriptInteger(key, value, scriptName);
             case "invulnerable" -> invulnerable = parseBoolean(key, value, scriptName);
-            case "offset" -> offset = parseScriptVector(key, value, scriptName);
+            // Still validated here; the target fallback reads its offset from the same entry map.
+            case "offset" -> parseScriptVector(key, value, scriptName);
             case "tags" -> tags = parseStringList(key, value, scriptName);
             case "time" -> time = parseScriptInteger(key, value, scriptName);
             case "weather" -> weatherType = parseEnum(key, value, WeatherType.class, scriptName);

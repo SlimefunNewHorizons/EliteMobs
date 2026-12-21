@@ -4,9 +4,10 @@ import com.google.common.collect.ArrayListMultimap;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.SoundsConfig;
+import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfig;
+import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfigFields;
 import com.magmaguy.elitemobs.config.customtreasurechests.CustomTreasureChestConfigFields;
 import com.magmaguy.elitemobs.config.customtreasurechests.CustomTreasureChestsConfig;
-import com.magmaguy.elitemobs.dungeons.EMPackage;
 import com.magmaguy.elitemobs.instanced.MatchInstance;
 import com.magmaguy.elitemobs.instanced.dungeons.DungeonInstance;
 import com.magmaguy.elitemobs.instanced.dungeons.DynamicDungeonInstance;
@@ -20,7 +21,6 @@ import com.magmaguy.elitemobs.utils.WeightedProbability;
 import com.magmaguy.magmacore.util.Logger;
 import com.magmaguy.magmacore.util.Round;
 import lombok.Getter;
-import lombok.Setter;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -43,6 +43,23 @@ public class TreasureChest implements PersistentObject {
 
     @Getter
     private static final HashMap<Location, TreasureChest> treasureChestHashMap = new HashMap<>();
+    private static final Map<String, Set<TreasureChest>> itemSources = new HashMap<>();
+    private final Set<String> indexedItems = new HashSet<>();
+
+    public static Collection<TreasureChest> chestsDropping(String itemFilename) {
+        return List.copyOf(itemSources.getOrDefault(itemFilename, Set.of()));
+    }
+
+    private void removeItemSources() {
+        for (String item : indexedItems) {
+            Set<TreasureChest> sources = itemSources.get(item);
+            if (sources == null) continue;
+            sources.remove(this);
+            if (sources.isEmpty()) itemSources.remove(item);
+        }
+        indexedItems.clear();
+    }
+
     private static final ArrayListMultimap<String, TreasureChest> instancedTreasureChests = ArrayListMultimap.create();
     @Getter
     private final CustomTreasureChestConfigFields customTreasureChestConfigFields;
@@ -54,17 +71,13 @@ public class TreasureChest implements PersistentObject {
     private long restockTime;
     private BukkitTask restockTask;
     private PersistentObjectHandler persistentObjectHandler;
-    @Getter
-    @Setter
-    private EMPackage emPackage = null;
 
     public TreasureChest(CustomTreasureChestConfigFields customTreasureChestConfigFields, String locationString, long restockTime) {
         this.customTreasureChestConfigFields = customTreasureChestConfigFields;
         this.locationString = locationString;
         this.worldName = ConfigurationLocation.worldName(locationString);
-        this.location = ConfigurationLocation.serialize(locationString);
+        this.location = blockLocation(ConfigurationLocation.serialize(locationString));
         this.restockTime = restockTime;
-        this.emPackage = EMPackage.getContent(customTreasureChestConfigFields.getFilename());
 
         if (!customTreasureChestConfigFields.isEnabled())
             return;
@@ -89,9 +102,8 @@ public class TreasureChest implements PersistentObject {
         this.customTreasureChestConfigFields = blueprint.customTreasureChestConfigFields;
         this.locationString = blueprint.locationString;
         this.worldName = blueprint.worldName;
-        this.location = ConfigurationLocation.serializeWithInstance(instancedWorld, locationString);
+        this.location = blockLocation(ConfigurationLocation.serializeWithInstance(instancedWorld, locationString));
         this.restockTime = 0;
-        this.emPackage = blueprint.emPackage;
 
         if (!hasValidConfiguration() || location == null) return;
         registerPersistentHandler();
@@ -104,16 +116,6 @@ public class TreasureChest implements PersistentObject {
         chests.forEach(blueprint -> new TreasureChest(blueprint, instancedWorld));
     }
 
-    public static void clearTreasureChests() {
-        Set<TreasureChest> activeChests = Collections.newSetFromMap(new IdentityHashMap<>());
-        activeChests.addAll(treasureChestHashMap.values());
-        activeChests.forEach(treasureChest -> {
-            treasureChest.cancelRestock();
-            treasureChest.unregisterPersistentHandler();
-        });
-        treasureChestHashMap.clear();
-    }
-
     public static void removeInstancedTreasureChests(World world) {
         if (world == null) return;
         UUID worldUUID = world.getUID();
@@ -122,7 +124,10 @@ public class TreasureChest implements PersistentObject {
             Location keyLocation = entry.getKey();
             Location chestLocation = entry.getValue().location;
             boolean remove = isLocationInWorld(keyLocation, worldUUID) || isLocationInWorld(chestLocation, worldUUID);
-            if (remove) removedChests.add(entry.getValue());
+            if (remove) {
+                entry.getValue().removeItemSources();
+                removedChests.add(entry.getValue());
+            }
             return remove;
         });
         instancedTreasureChests.values().forEach(treasureChest -> {
@@ -140,11 +145,16 @@ public class TreasureChest implements PersistentObject {
             treasureChest.unregisterPersistentHandler();
         });
         treasureChestHashMap.clear();
+        itemSources.clear();
         instancedTreasureChests.clear();
     }
 
     public static TreasureChest getTreasureChest(Location location) {
-        return getTreasureChestHashMap().get(location);
+        return getTreasureChestHashMap().get(blockLocation(location));
+    }
+
+    private static Location blockLocation(Location location) {
+        return location == null ? null : new Location(location.getWorld(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
     }
 
     private static boolean isLocationInWorld(Location location, UUID worldUUID) {
@@ -164,7 +174,14 @@ public class TreasureChest implements PersistentObject {
 
     private boolean registerChest() {
         if (!hasValidConfiguration() || !hasLoadedWorld()) return false;
-        treasureChestHashMap.put(location, this);
+        TreasureChest previous = treasureChestHashMap.put(location, this);
+        if (previous != null) previous.removeItemSources();
+        var table = customTreasureChestConfigFields.getCustomLootTable();
+        if (table != null) for (var entry : table.getEntries()) {
+            if (!(entry instanceof com.magmaguy.elitemobs.items.customloottable.EliteCustomLootEntry item)) continue;
+            indexedItems.add(item.getFilename());
+            itemSources.computeIfAbsent(item.getFilename(), ignored -> new HashSet<>()).add(this);
+        }
         return true;
     }
 
@@ -197,6 +214,7 @@ public class TreasureChest implements PersistentObject {
         unregisterPersistentHandler();
         if (!isLocationInWorld(location, worldUUID)) return;
         treasureChestHashMap.remove(location, this);
+        removeItemSources();
         location = null;
     }
 
@@ -236,43 +254,25 @@ public class TreasureChest implements PersistentObject {
 
     public void doInteraction(Player player) {
 
-        if (customTreasureChestConfigFields.getDropStyle().equals(DropStyle.GROUP))
-            if (playerIsInCooldown(player)) {
-                if (!customTreasureChestConfigFields.isInstanced())
-                    groupTimerCooldownMessage(player, getPlayerCooldown(player));
-                return;
-            } else if (restockTime > Instant.now().getEpochSecond())
-                return;
-
-        // Add player to cooldown BEFORE giving loot to prevent spam clicking exploits
+        long now = Instant.now().getEpochSecond();
         if (customTreasureChestConfigFields.getDropStyle().equals(DropStyle.GROUP)) {
             if (customTreasureChestConfigFields.isInstanced()) {
-                blacklistedPlayersInstance.add(player.getUniqueId());
-            } else if (customTreasureChestConfigFields.getRestockTimers() != null) {
-                customTreasureChestConfigFields.getRestockTimers().add(cooldownStringConstructor(player));
-
-                // Save the updated restockTimers to the config file
-                customTreasureChestConfigFields.getFileConfiguration().set("restockTimers", customTreasureChestConfigFields.getRestockTimers());
-                try {
-                    customTreasureChestConfigFields.getFileConfiguration().save(customTreasureChestConfigFields.getFile());
-                } catch (Exception ex) {
-                    Logger.warn("Failed to save restock timers for treasure chest " + customTreasureChestConfigFields.getFilename());
+                if (!blacklistedPlayersInstance.add(player.getUniqueId())) return;
+            } else {
+                long expiry = customTreasureChestConfigFields.cooldownExpiry(player.getUniqueId());
+                if (expiry > now) {
+                    groupTimerCooldownMessage(player, expiry);
+                    return;
                 }
-
-                new BukkitRunnable() {
-                    @Override
-                    public void run() {
-                        customTreasureChestConfigFields.getRestockTimers().removeIf(restockTime -> restockTime.split(":")[0].equals(player.getUniqueId().toString()));
-
-                        // Save the updated restockTimers to the config file after removal
-                        customTreasureChestConfigFields.getFileConfiguration().set("restockTimers", customTreasureChestConfigFields.getRestockTimers());
-                        try {
-                            customTreasureChestConfigFields.getFileConfiguration().save(customTreasureChestConfigFields.getFile());
-                        } catch (Exception ex) {
-                            Logger.warn("Failed to save restock timers for treasure chest " + customTreasureChestConfigFields.getFilename());
-                        }
-                    }
-                }.runTaskLater(MetadataHandler.PLUGIN, 20L * 60 * customTreasureChestConfigFields.getRestockTimer());
+                if (restockTime > now) return;
+                try {
+                    customTreasureChestConfigFields.reserveCooldown(player.getUniqueId(), cooldownTime(), now);
+                } catch (RuntimeException failure) {
+                    Logger.warn("Could not reserve treasure chest " + customTreasureChestConfigFields.getFilename()
+                            + ": " + failure.getMessage());
+                    player.sendMessage(com.magmaguy.elitemobs.config.DefaultConfig.getTreasureChestClaimFailedMessage());
+                    return;
+                }
             }
         }
 
@@ -306,11 +306,18 @@ public class TreasureChest implements PersistentObject {
             }
             weighedValues.put(filename, weight);
         }
-        CustomBossEntity customBossEntity = CustomBossEntity.createCustomBossEntity(WeightedProbability.pickWeighedProbability(weighedValues));
-        if (customBossEntity == null) {
+        String filename = WeightedProbability.pickWeighedProbability(weighedValues);
+        CustomBossesConfigFields fields = CustomBossesConfig.getCustomBoss(filename);
+        if (fields == null) {
             Logger.warn("Failed to spawn mimic for treasure chest " + customTreasureChestConfigFields.getFilename() + ": custom boss config was not found.");
             return;
         }
+
+        DungeonInstance dungeonInstance = getDungeonInstance(player);
+        CustomBossEntity customBossEntity = dungeonInstance == null
+                ? CustomBossEntity.createCustomBossEntity(filename)
+                : dungeonInstance.createEncounterBoss(fields, location);
+        if (customBossEntity == null) return;
 
         Integer dynamicDungeonLevel = getDynamicDungeonLevel(player);
         if (customBossEntity.getCustomBossesConfigFields().getLevel() == -1) {
@@ -361,78 +368,26 @@ public class TreasureChest implements PersistentObject {
     }
 
     private Integer getDynamicDungeonLevel(Player player) {
-        if (player != null) {
-            MatchInstance matchInstance = PlayerData.getMatchInstance(player);
-            if (matchInstance instanceof DynamicDungeonInstance dynamicDungeonInstance)
-                return dynamicDungeonInstance.getSelectedLevel();
-        }
-        // Fallback for edge cases where player data isn't available yet.
-        return getDynamicDungeonLevelByWorld();
+        DungeonInstance dungeonInstance = getDungeonInstance(player);
+        return dungeonInstance instanceof DynamicDungeonInstance dynamic ? dynamic.getSelectedLevel() : null;
     }
 
-    private Integer getDynamicDungeonLevelByWorld() {
+    private DungeonInstance getDungeonInstance(Player player) {
         if (location == null || location.getWorld() == null) return null;
+        if (player != null) {
+            MatchInstance matchInstance = PlayerData.getMatchInstance(player);
+            if (matchInstance instanceof DungeonInstance dungeonInstance
+                    && location.getWorld().equals(dungeonInstance.getWorld())) return dungeonInstance;
+        }
+        // Fallback for edge cases where player data isn't available yet.
         for (DungeonInstance dungeonInstance : DungeonInstance.getDungeonInstances()) {
-            if (!(dungeonInstance instanceof DynamicDungeonInstance dynamicDungeonInstance)) continue;
-            if (dungeonInstance.getWorld() == null) continue;
-            if (dungeonInstance.getWorld().equals(location.getWorld())) return dynamicDungeonInstance.getSelectedLevel();
+            if (location.getWorld().equals(dungeonInstance.getWorld())) return dungeonInstance;
         }
         return null;
     }
 
     private void groupTimerCooldownMessage(Player player, long targetTime) {
         player.sendMessage(DefaultConfig.getChestCooldownMessage().replace("$time", timeConverter(targetTime - Instant.now().getEpochSecond())));
-    }
-
-    private boolean playerIsInCooldown(Player player) {
-        if (customTreasureChestConfigFields.isInstanced())
-            return blacklistedPlayersInstance.contains(player.getUniqueId());
-        if (customTreasureChestConfigFields.getRestockTimers() == null) return false;
-        long now = Instant.now().getEpochSecond();
-        boolean saveNeeded = false;
-        for (Iterator<String> iterator = customTreasureChestConfigFields.getRestockTimers().iterator(); iterator.hasNext(); ) {
-            String string = iterator.next();
-            String[] split = string.split(":");
-            if (split.length < 2) continue;
-            long targetTime;
-            try {
-                targetTime = Long.parseLong(split[1]);
-            } catch (Exception ex) {
-                iterator.remove();
-                saveNeeded = true;
-                continue;
-            }
-            if (targetTime <= now) {
-                iterator.remove();
-                saveNeeded = true;
-                continue;
-            }
-            if (split[0].equals(player.getUniqueId().toString())) {
-                if (saveNeeded) saveRestockTimers();
-                return true;
-            }
-        }
-        if (saveNeeded) saveRestockTimers();
-        return false;
-    }
-
-    private long getPlayerCooldown(Player player) {
-        if (customTreasureChestConfigFields.getRestockTimers() == null) return Instant.now().getEpochSecond();
-        for (String string : customTreasureChestConfigFields.getRestockTimers()) {
-            String[] split = string.split(":");
-            if (split.length < 2) continue;
-            if (!split[0].equals(player.getUniqueId().toString())) continue;
-            try {
-                return Long.parseLong(split[1]);
-            } catch (Exception ex) {
-                return Instant.now().getEpochSecond();
-            }
-        }
-        return Instant.now().getEpochSecond();
-    }
-
-    private String cooldownStringConstructor(Player player) {
-        return player.getUniqueId() + ":" + cooldownTime();
     }
 
     private long cooldownTime() {
@@ -451,23 +406,20 @@ public class TreasureChest implements PersistentObject {
             return Round.twoDecimalPlaces(seconds / 60D / 60 / 24) + "days";
     }
 
-    private void saveRestockTimers() {
-        if (customTreasureChestConfigFields.getRestockTimers() == null) return;
-        customTreasureChestConfigFields.getFileConfiguration().set("restockTimers", customTreasureChestConfigFields.getRestockTimers());
+    public boolean removeTreasureChest() {
         try {
-            customTreasureChestConfigFields.getFileConfiguration().save(customTreasureChestConfigFields.getFile());
-        } catch (Exception ex) {
-            Logger.warn("Failed to save restock timers for treasure chest " + customTreasureChestConfigFields.getFilename());
+            if (!CustomTreasureChestsConfig.removeTreasureChestEntry(location, customTreasureChestConfigFields.getFilename())) return false;
+        } catch (RuntimeException failure) {
+            Logger.warn("Could not save removal of chest " + customTreasureChestConfigFields.getFilename() + ": " + failure.getMessage());
+            return false;
         }
-    }
-
-    public void removeTreasureChest() {
         cancelRestock();
         unregisterPersistentHandler();
-        CustomTreasureChestsConfig.removeTreasureChestEntry(location, customTreasureChestConfigFields.getFilename());
         if (location != null && location.getWorld() != null)
             location.getBlock().setBlockData(Material.AIR.createBlockData());
         treasureChestHashMap.remove(location, this);
+        removeItemSources();
+        return true;
     }
 
     @Override
@@ -483,7 +435,7 @@ public class TreasureChest implements PersistentObject {
 
     @Override
     public void worldLoad(World world) {
-        this.location = ConfigurationLocation.serialize(locationString);
+        this.location = blockLocation(ConfigurationLocation.serializeWithInstance(world, locationString));
         if (!registerChest()) return;
         scheduleRestock();
     }
@@ -492,6 +444,7 @@ public class TreasureChest implements PersistentObject {
     public void worldUnload() {
         cancelRestock();
         treasureChestHashMap.remove(location, this);
+        removeItemSources();
     }
 
     @Override
@@ -522,11 +475,7 @@ public class TreasureChest implements PersistentObject {
 
         @EventHandler(ignoreCancelled = true)
         public void onBreak(BlockBreakEvent event) {
-            for (TreasureChest treasureChest : treasureChestHashMap.values())
-                if (treasureChest.getLocation() != null &&
-                        treasureChest.getLocation().getWorld() != null &&
-                        event.getBlock().getLocation().equals(treasureChest.location.getBlock().getLocation()))
-                    event.setCancelled(true);
+            if (getTreasureChest(event.getBlock().getLocation()) != null) event.setCancelled(true);
         }
     }
 

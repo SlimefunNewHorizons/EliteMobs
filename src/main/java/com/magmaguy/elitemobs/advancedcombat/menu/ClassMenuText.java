@@ -1,0 +1,27 @@
+package com.magmaguy.elitemobs.advancedcombat.menu;
+
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Lore line breaking for class menu text. */
+public final class ClassMenuText {
+    private ClassMenuText() {
+    }
+
+    /** Breaks text into lines of about 44 characters at spaces, each starting with the prefix (a colour). */
+    public static List<String> wrap(String prefix, String text) {
+        List<String> output = new ArrayList<>();
+        StringBuilder line = new StringBuilder();
+        for (String word : text.split("\\s+")) {
+            if (!line.isEmpty() && line.length() + word.length() + 1 > 44) {
+                output.add(prefix + line);
+                line.setLength(0);
+            }
+            if (!line.isEmpty()) line.append(' ');
+            line.append(word);
+        }
+        if (!line.isEmpty()) output.add(prefix + line);
+        return output;
+    }
+}

@@ -22,12 +22,23 @@ final class DrakesBridgePolicy {
 
     boolean allowsWorld(String world) {
         if (world == null) return false;
+        if (!DrakesModalityFilter.isWorldAllowed(world)) return false;
         String normalizedWorld = normalize(world);
         return worldPrefixes.stream().anyMatch(normalizedWorld::startsWith);
     }
 
     boolean allowsTemplate(String template) {
-        return template != null && allowedTemplates.contains(normalize(template));
+        if (template == null) return false;
+        String normalized = normalize(template);
+        for (String rule : allowedTemplates) {
+            if (rule.endsWith("*")) {
+                String prefix = rule.substring(0, rule.length() - 1);
+                if (normalized.startsWith(prefix)) return true;
+            } else if (rule.equals(normalized)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     boolean allowsSpawn(String owner, String world, String template) {

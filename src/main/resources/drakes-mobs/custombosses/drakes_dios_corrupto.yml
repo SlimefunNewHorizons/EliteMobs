@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: WITHER_SKELETON
+name: "$bossLevel &4&lDios Corrupto"
+level: dynamic
+healthMultiplier: 6.5
+damageMultiplier: 1.8
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_wither.yml
+- attack_blinding.lua
+- attack_gravity.lua

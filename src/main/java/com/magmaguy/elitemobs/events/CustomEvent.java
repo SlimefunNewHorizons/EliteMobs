@@ -3,15 +3,16 @@ package com.magmaguy.elitemobs.events;
 import com.magmaguy.elitemobs.EliteMobs;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.announcements.AnnouncementPriority;
-import com.magmaguy.elitemobs.api.internal.RemovalReason;
 import com.magmaguy.elitemobs.config.ValidWorldsConfig;
 import com.magmaguy.elitemobs.config.customevents.CustomEventsConfigFields;
 import com.magmaguy.elitemobs.dungeons.EliteMobsWorld;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
+import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEscapeMechanism;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardCompatibility;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardFlagChecker;
 import com.magmaguy.elitemobs.utils.CommandRunner;
-import com.magmaguy.magmacore.instance.MatchInstance;
+import com.magmaguy.magmacore.match.Match;
+import com.magmaguy.magmacore.match.MatchCore;
 import com.magmaguy.magmacore.util.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -37,7 +38,7 @@ public abstract class CustomEvent {
     public List<String> startEventCommands, endEventCommands;
     public List<String> primaryCustomBossFilenames;
     public Location eventStartLocation;
-    public float eventStartTime;
+    private long eventStartNanos;
     public int currentDay;
 
     /**
@@ -61,8 +62,8 @@ public abstract class CustomEvent {
             return false;
         if (EliteMobsWorld.isEliteMobsWorld(location.getWorld().getUID()))
             return false;
-        for (MatchInstance instance : MatchInstance.getInstances())
-            if (instance.isInRegion(location)) return false;
+        for (Match match : MatchCore.matches())
+            if (match.contains(location)) return false;
         return !(EliteMobs.worldGuardIsEnabled &&
                 !WorldGuardFlagChecker.checkFlag(location, WorldGuardCompatibility.getELITEMOBS_EVENTS()));
     }
@@ -102,7 +103,7 @@ public abstract class CustomEvent {
             AnnouncementPriority.announce(this.startMessage, eventStartLocation.getWorld(), this.announcementPriority);
         if (this.startEventCommands != null)
             CommandRunner.runCommandFromList(this.startEventCommands, new ArrayList<>());
-        eventStartTime = System.currentTimeMillis();
+        eventStartNanos = System.nanoTime();
         currentDay = dayCalculator();
         eventWatchdog = new BukkitRunnable() {
             @Override
@@ -133,7 +134,7 @@ public abstract class CustomEvent {
                 return;
             }
         if (customEventsConfigFields.getEventDuration() > 0)
-            if (System.currentTimeMillis() - eventStartTime > customEventsConfigFields.getEventDuration() * 60 * 1000) {
+            if (System.nanoTime() - eventStartNanos > customEventsConfigFields.getEventDuration() * 60_000_000_000D) {
                 end();
                 return;
             }
@@ -161,8 +162,9 @@ public abstract class CustomEvent {
         Logger.info("Event " + customEventsConfigFields.getFilename() + " ended!");
         if (eventWatchdog != null)
             eventWatchdog.cancel();
-        primaryEliteMobs.forEach(eliteMobEntity -> {
-            if (eliteMobEntity.exists()) eliteMobEntity.remove(RemovalReason.BOSS_TIMEOUT);
+        // A boss still alive when its event ends escaped, so it says its escapeMessage as on its own timeout.
+        new ArrayList<>(primaryEliteMobs).forEach(eliteMobEntity -> {
+            if (eliteMobEntity.exists()) CustomBossEscapeMechanism.doEscapeMessage(eliteMobEntity);
         });
         if (this.endMessage != null && eventStartLocation != null && eventStartLocation.getWorld() != null)
             AnnouncementPriority.announce(this.endMessage, eventStartLocation.getWorld(), this.announcementPriority);

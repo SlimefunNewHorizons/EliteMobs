@@ -2,12 +2,11 @@ package com.magmaguy.elitemobs.skills.bonuses;
 
 import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.skillbonuses.SkillBonusConfigFields;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import lombok.Getter;
 import lombok.Setter;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
@@ -24,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Skills unlock at different level tiers (10, 25, 50, 75).
  */
 public abstract class SkillBonus {
+    private static final java.util.regex.Pattern UNRESOLVED_TEMPLATE_TOKEN =
+            java.util.regex.Pattern.compile("\\$[A-Za-z][A-Za-z0-9_]*");
 
     /**
      * Hard cap on how much any single defensive skill may reduce incoming damage.
@@ -62,35 +63,44 @@ public abstract class SkillBonus {
     }
 
     /**
+     * Cooldown in whole seconds for a skill whose cooldown shortens with level: 0.5% shorter per
+     * skill level, never below half of {@code baseSeconds}, rounded to the nearest second and at
+     * least 1 second.
+     */
+    protected static long scaledCooldown(double baseSeconds, int level) {
+        double reduction = 1.0 - (level * 0.005);
+        return Math.max(1L, Math.round(Math.max(baseSeconds * 0.5, baseSeconds * reduction)));
+    }
+
+    /**
      * Sends a skill trigger action bar message to the player.
      *
      * @param player The player to send the message to
      * @param skill  The skill that triggered
      */
     public static void sendSkillActionBar(Player player, SkillBonus skill) {
-        player.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                TextComponent.fromLegacyText(ChatColorConverter.convert(
-                        DungeonsConfig.getSkillActivationFormat()
-                                .replace("$skillName", skill.getBonusName()))));
+        ActionBarCompositor.show(player, ActionBarCompositor.Source.SKILL_FEEDBACK,
+                ChatColorConverter.convert(DungeonsConfig.getSkillActivationFormat()
+                        .replace("$skillName", skill.getBonusName())));
     }
 
     @Getter
     protected final SkillType skillType;
 
     @Getter
-    protected final int requiredLevel;
+    protected int requiredLevel;
 
     @Getter
-    protected final String bonusName;
+    protected String bonusName;
 
     @Getter
-    protected final String description;
+    protected String description;
 
     @Getter
     protected final SkillBonusType bonusType;
 
     @Getter
-    protected final int unlockTier;
+    protected int unlockTier;
 
     @Getter
     protected final String skillId;
@@ -101,44 +111,6 @@ public abstract class SkillBonus {
 
     @Getter
     protected SkillBonusConfigFields configFields;
-
-    // Proc tracking for testing - tracks how many times this skill procced per player
-    private final Map<UUID, Integer> procCounts = new ConcurrentHashMap<>();
-
-    /**
-     * Increments the proc count for a player. Call this when the skill activates/procs.
-     *
-     * @param player The player who triggered the proc
-     */
-    public void incrementProcCount(Player player) {
-        procCounts.merge(player.getUniqueId(), 1, Integer::sum);
-    }
-
-    /**
-     * Gets the proc count for a player.
-     *
-     * @param player The player to check
-     * @return The number of times this skill has procced for the player
-     */
-    public int getProcCount(Player player) {
-        return procCounts.getOrDefault(player.getUniqueId(), 0);
-    }
-
-    /**
-     * Resets the proc count for a player.
-     *
-     * @param player The player to reset
-     */
-    public void resetProcCount(Player player) {
-        procCounts.remove(player.getUniqueId());
-    }
-
-    /**
-     * Resets all proc counts. Used during shutdown or diagnostic cleanup.
-     */
-    public void resetAllProcCounts() {
-        procCounts.clear();
-    }
 
     /**
      * Creates a new skill bonus.
@@ -163,23 +135,6 @@ public abstract class SkillBonus {
     }
 
     /**
-     * Creates a new skill bonus from config fields.
-     *
-     * @param config The configuration fields for this skill
-     */
-    protected SkillBonus(SkillBonusConfigFields config) {
-        this.configFields = config;
-        this.skillType = config.getSkillType();
-        this.requiredLevel = config.getRequiredLevel();
-        this.bonusName = config.getName();
-        this.description = String.join(" ", config.getDescription());
-        this.bonusType = config.getBonusType();
-        this.unlockTier = config.getUnlockTier();
-        this.skillId = config.getSkillId();
-        this.enabled = config.isEnabled();
-    }
-
-    /**
      * Sets the configuration fields for this skill.
      *
      * @param configFields The config fields loaded from YAML
@@ -188,6 +143,22 @@ public abstract class SkillBonus {
         this.configFields = configFields;
         if (configFields != null) {
             this.enabled = configFields.isEnabled();
+            if (configFields.getSkillType() != skillType || configFields.getBonusType() != bonusType) {
+                this.enabled = false;
+                com.magmaguy.magmacore.util.Logger.warn("Skill " + skillId
+                        + " has an unsupported skillType/bonusType; expected " + skillType + "/" + bonusType);
+                return;
+            }
+            this.requiredLevel = configFields.getRequiredLevel();
+            this.unlockTier = configFields.getUnlockTier();
+            this.bonusName = configFields.getName();
+            this.description = String.join(" ", configFields.getDescription());
+            String formatted = getFormattedBonus(requiredLevel);
+            if (formatted != null) {
+                java.util.regex.Matcher unresolved = UNRESOLVED_TEMPLATE_TOKEN.matcher(formatted);
+                if (unresolved.find()) com.magmaguy.magmacore.util.Logger.warn("Skill " + skillId
+                        + " formattedBonusTemplate contains unsupported token " + unresolved.group());
+            }
         }
     }
 
@@ -216,12 +187,11 @@ public abstract class SkillBonus {
      * @param maxStacks     Maximum number of stacks
      */
     public static void sendStackingSkillActionBar(Player player, SkillBonus skill, int currentStacks, int maxStacks) {
-        player.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                TextComponent.fromLegacyText(ChatColorConverter.convert(
-                        DungeonsConfig.getSkillStackFormat()
-                                .replace("$skillName", skill.getBonusName())
-                                .replace("$current", String.valueOf(currentStacks))
-                                .replace("$max", String.valueOf(maxStacks)))));
+        ActionBarCompositor.show(player, ActionBarCompositor.Source.SKILL_FEEDBACK,
+                ChatColorConverter.convert(DungeonsConfig.getSkillStackFormat()
+                        .replace("$skillName", skill.getBonusName())
+                        .replace("$current", String.valueOf(currentStacks))
+                        .replace("$max", String.valueOf(maxStacks))));
     }
 
     /**
@@ -320,16 +290,6 @@ public abstract class SkillBonus {
     }
 
     /**
-     * Checks if this skill can be unlocked at the given level.
-     *
-     * @param skillLevel The player's skill level
-     * @return true if the skill is unlockable
-     */
-    public boolean canUnlock(int skillLevel) {
-        return skillLevel >= getLevelForTier(unlockTier);
-    }
-
-    /**
      * Applies placeholder replacements to the formatted bonus template from config.
      *
      * @param replacements Key-value pairs where keys are placeholder names (without $) and values are their replacements
@@ -345,58 +305,10 @@ public abstract class SkillBonus {
     }
 
     /**
-     * Returns the test strategy for verifying this skill in automated testing.
-     * Override in subclasses that need special testing approaches.
-     *
-     * @return The test strategy (default: PROC_COUNT)
-     */
-    public TestStrategy getTestStrategy() {
-        return TestStrategy.PROC_COUNT;
-    }
-
-    /**
      * Called on plugin shutdown. Override to clean up static resources.
      */
     public void shutdown() {
-        procCounts.clear();
         // Override in subclasses to clean up additional static resources
-    }
-
-    /**
-     * Returns the configured linear bonus at the player's current level.
-     */
-    protected double getScaledValue(Player player) {
-        return getScaledValue(SkillBonusRegistry.getPlayerSkillLevel(player, skillType));
-    }
-
-    /**
-     * Returns the configured linear bonus at a specific skill level.
-     */
-    protected double getScaledValue(int skillLevel) {
-        return configFields == null ? 1.0 : configFields.calculateValue(skillLevel);
-    }
-
-    /**
-     * Returns the configured proc chance at the player's current skill level.
-     */
-    protected double getScaledProcChance(Player player) {
-        if (configFields == null) return 0.1;
-        return configFields.calculateProcChance(SkillBonusRegistry.getPlayerSkillLevel(player, skillType));
-    }
-
-    /**
-     * Returns the configured cooldown at the player's current skill level.
-     */
-    protected double getScaledCooldown(Player player) {
-        if (configFields == null) return 30.0;
-        return configFields.calculateCooldown(SkillBonusRegistry.getPlayerSkillLevel(player, skillType));
-    }
-
-    /**
-     * Returns the configured cooldown at a specific skill level.
-     */
-    protected double getScaledCooldown(int skillLevel) {
-        return configFields == null ? 30.0 : configFields.calculateCooldown(skillLevel);
     }
 
     /**
@@ -412,19 +324,4 @@ public abstract class SkillBonus {
         return true;
     }
 
-    /**
-     * Defines how the test system should verify this skill works correctly.
-     * <ul>
-     *   <li>PROC_COUNT - Default. Checks if incrementProcCount was called during combat simulation.</li>
-     *   <li>ATTRIBUTE_CHECK - For passive utility skills (speed, knockback resist, reach).
-     *       Verifies player attributes changed instead of checking proc counts.</li>
-     *   <li>CONDITION_SETUP - For conditional skills that need special test state (draw time, standing still).
-     *       The test system sets up the required conditions before testing.</li>
-     * </ul>
-     */
-    public enum TestStrategy {
-        PROC_COUNT,
-        ATTRIBUTE_CHECK,
-        CONDITION_SETUP
-    }
 }

@@ -1,6 +1,7 @@
 package com.magmaguy.elitemobs.skills.bonuses.skills.spears;
 
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
@@ -22,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PhalanxSkill extends SkillBonus {
 
     public static final String SKILL_ID = "spears_phalanx";
-    private static final double BASE_DAMAGE_REDUCTION = 0.20; // 20% reduction
+    private static final double BASE_DAMAGE_REDUCTION = 0.15; // 15% reduction plus 0.2% per skill level
+    private static final double DAMAGE_REDUCTION_PER_LEVEL = 0.002;
 
     private static final Set<UUID> activePlayers = ConcurrentHashMap.newKeySet();
 
@@ -72,13 +74,8 @@ public class PhalanxSkill extends SkillBonus {
     }
 
     public double getDamageReduction(int skillLevel) {
-        if (configFields != null)
-            return clampDefensiveReduction(configFields.calculateValue(skillLevel));
-        // Hardcoded rather than read from config so every server runs the same numbers while
-        // the rebalance is being validated. Self-caps at 35%, and the shared defensive clamp
-        // stays as a second line of defence against a reduction reaching 100%.
-        double reduction = Math.min(0.35, BASE_DAMAGE_REDUCTION + (skillLevel * 0.002));
-        return clampDefensiveReduction(reduction);
+        // 25% at level 50, 35% at level 100, limited by the shared 80% defensive clamp
+        return clampDefensiveReduction(scaled(BASE_DAMAGE_REDUCTION, DAMAGE_REDUCTION_PER_LEVEL, 10.0, skillLevel));
     }
 
     /**
@@ -89,9 +86,10 @@ public class PhalanxSkill extends SkillBonus {
     public static double applyFrontalReduction(Player player, Object event, double currentDamage) {
         if (!activePlayers.contains(player.getUniqueId())) return currentDamage;
 
-        // Check if player is holding a spear
-        String mainHandName = player.getInventory().getItemInMainHand().getType().name();
-        if (!mainHandName.endsWith("_SPEAR")) return currentDamage;
+        // Check if player is holding a spear. Staves share the spear item, so resolve the weapon
+        // instead of reading its material.
+        if (WeaponIdentityResolver.progressionSkill(player.getInventory().getItemInMainHand()) != SkillType.SPEARS)
+            return currentDamage;
 
         SkillBonus skill = SkillBonusRegistry.getSkillById(SKILL_ID);
         if (!(skill instanceof PhalanxSkill phalanx)) return currentDamage;
@@ -103,7 +101,6 @@ public class PhalanxSkill extends SkillBonus {
             double multiplier = phalanx.getDamageMultiplier(player, attacker);
             if (multiplier != 1.0) {
                 SkillBonus.sendSkillActionBar(player, skill);
-                skill.incrementProcCount(player);
             }
             return currentDamage * multiplier;
         }

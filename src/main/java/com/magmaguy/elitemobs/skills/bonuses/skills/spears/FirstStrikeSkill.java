@@ -4,11 +4,8 @@ import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
-import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
-import org.bukkit.Particle;
-import org.bukkit.Sound;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 
@@ -25,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public class FirstStrikeSkill extends SkillBonus implements ConditionalSkill {
 
     public static final String SKILL_ID = "spears_first_strike";
-    private static final double BASE_DAMAGE_BONUS = 0.83; // 83% bonus damage
+    private static final double BASE_DAMAGE_BONUS = 0.30; // 30% bonus damage plus 0.5% per skill level
+    private static final double DAMAGE_BONUS_PER_LEVEL = 0.005;
 
     private static final Set<UUID> activePlayers = ConcurrentHashMap.newKeySet();
 
@@ -50,38 +48,9 @@ public class FirstStrikeSkill extends SkillBonus implements ConditionalSkill {
         return getDamageBonus(skillLevel);
     }
 
-    /**
-     * Checks and applies First Strike damage bonus.
-     * Returns the damage multiplier to apply.
-     */
-    public double checkAndApply(Player player, EliteMobDamagedByPlayerEvent event) {
-        if (!isActive(player)) return 1.0;
-
-        EliteEntity eliteEntity = event.getEliteMobEntity();
-        if (eliteEntity == null || eliteEntity.getLivingEntity() == null) return 1.0;
-
-        LivingEntity target = eliteEntity.getLivingEntity();
-
-        // Check if target is at full health
-        if (target.getHealth() < target.getMaxHealth()) return 1.0;
-
-        int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.SPEARS);
-        double bonus = getDamageBonus(skillLevel);
-
-        // Visual feedback
-        target.getWorld().spawnParticle(Particle.CRIT,
-            target.getLocation().add(0, 1.5, 0), 10, 0.3, 0.3, 0.3, 0.1);
-        player.playSound(player.getLocation(), Sound.ENTITY_ARROW_HIT_PLAYER, 0.5f, 1.5f);
-
-        return 1.0 + bonus;
-    }
-
     public double getDamageBonus(int skillLevel) {
-        if (configFields != null) return configFields.calculateValue(skillLevel);
-        // Power budget: only full-health targets qualify, roughly a 15% trigger rate, which
-        // earns a 2.33x hit at level 50 (E = 0.15 * 1.33 = 0.20). Hardcoded rather than read
-        // from config so every server runs the same numbers while the rebalance is validated.
-        return scaled(BASE_DAMAGE_BONUS, 0.01, skillLevel); // 83% base + 1% per level
+        // Only full-health targets qualify: +55% at level 50, +80% at level 100
+        return scaled(BASE_DAMAGE_BONUS, DAMAGE_BONUS_PER_LEVEL, 10.0, skillLevel);
     }
 
     @Override

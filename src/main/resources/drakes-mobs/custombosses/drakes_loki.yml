@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: ILLUSIONER
+name: "$bossLevel &a&lLoki, Dios del Engano"
+level: dynamic
+healthMultiplier: 4.8
+damageMultiplier: 1.5
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- invisibility.yml
+- attack_blinding.lua
+- movement_speed.yml

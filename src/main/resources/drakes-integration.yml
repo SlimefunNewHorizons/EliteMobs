@@ -1,25 +1,56 @@
-# EliteMobs dentro de DrakesCraft.
+# DrakesCraft integration for EliteMobs (Season 2 / MC 26.2).
 #
-# El servidor ya tiene economia (Dragmas y Vault), misiones (Quests), tienda (Odysseia y Tebex)
-# y progresion de rangos (LuckPerms). De EliteMobs solo interesa su motor de mobs: la IA, los
-# poderes y las plantillas. Con esto en true se apagan sus sistemas propios para que no compitan
-# con los que ya existen.
+# DrakesCraft already provides its own economy (Dragmas + Vault), quests (Quests),
+# shops (UltimateShop + Odysseia + Tebex), and rank progression (LuckPerms).
+# With solo-motor-de-mobs: true, competing EliteMobs economy/quest/gambling modules
+# stay disabled while keeping the mob AI, custom bosses, powers, arenas, and dungeons.
 solo-motor-de-mobs: true
+habilitar-arenas-y-dungeons: true
 
-# El puente permanece apagado hasta validar plantillas en un servidor de pruebas.
-enabled: false
+# Enables the Bukkit ServicesManager bridge (DrakesEliteMobsBridge) for Drakes plugins.
+enabled: true
 suppress-elite-loot-for-owned-bosses: true
 
-# Solo estos plugins pueden reclamar o crear entidades mediante el puente.
+# Only these plugins may spawn or claim bridge-owned encounters.
 trusted-owners:
   - DrakesBosses
   - MultiverseCreatures
   - DiosesDrakes
+  - Odysseia
 
-# Los mundos deben coincidir por prefijo. Nunca se habilita el Survival por defecto.
+# World prefixes allowed for bridge-owned boss spawns.
 allowed-world-prefixes:
+  - world
   - boss_arena
   - drakes_bosses
+  - em_
 
-# Una lista vacia deniega todas las plantillas.
-allowed-templates: []
+# Allowed template IDs for bridge spawns (supports trailing '*' prefix wildcards).
+allowed-templates:
+  - drakes_*
+
+# Modality isolation filter: keeps Clasico, Towny, Lobby, SkyBlock, OneBlock,
+# OneChunk, and Gambling strictly clean of EliteMobs spawns, gear powers, and commands.
+modality-filter:
+  enabled: true
+  disable-item-powers-in-blocked-worlds: true
+  bypass-permission: elitemobs.drakes.bypass
+  allowed-world-prefixes:
+    - world
+    - boss_arena
+    - drakes_bosses
+    - em_
+  blocked-world-prefixes:
+    - clasico
+    - towny
+    - spawnwarps
+    - lobby
+    - bskyblock
+    - aoneblock
+    - onechunk
+    - apuestas
+    - casino
+
+# Bundled DrakesCraft custom bosses pack (installed into plugins/EliteMobs/custombosses/ if missing).
+drakes-boss-pack:
+  auto-install: true

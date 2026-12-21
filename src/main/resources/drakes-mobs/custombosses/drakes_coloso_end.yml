@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: ENDERMAN
+name: "$bossLevel &5&lColoso del End"
+level: dynamic
+healthMultiplier: 5.0
+damageMultiplier: 1.6
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_gravity.lua
+- spirit_walk.yml
+- invulnerability_arrow.yml

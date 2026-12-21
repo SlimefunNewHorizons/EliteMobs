@@ -21,11 +21,11 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.util.Vector;
-import com.magmaguy.shaded.luaj.vm2.LuaFunction;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
-import com.magmaguy.shaded.luaj.vm2.Varargs;
-import com.magmaguy.shaded.luaj.vm2.lib.VarArgFunction;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaFunction;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.Varargs;
+import com.magmaguy.magmacore.shaded.luaj.vm2.lib.VarArgFunction;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -45,6 +45,8 @@ final class LuaPowerScriptApi {
         int runRepeating(int initialDelayTicks, int intervalTicks, Runnable runnable);
 
         void cancel(int taskId);
+
+        void ownCleanup(Runnable cleanup);
     }
 
     interface CallbackInvoker {
@@ -95,6 +97,14 @@ final class LuaPowerScriptApi {
         scripts.set("set_facing", method(scripts, args -> {
             setFacing(resolveTargets(args.arg1()), resolveVector(args.arg(2)));
             return LuaValue.NIL;
+        }));
+        scripts.set("set_match_facing", method(scripts, args -> {
+            Collection<LivingEntity> targets = resolveTargets(args.arg1());
+            Vector direction = resolveVector(args.arg(2));
+            boolean all = !targets.isEmpty();
+            for (LivingEntity target : targets)
+                if (!(target instanceof Player player) || !support.faceInMatch(player, direction)) all = false;
+            return LuaValue.valueOf(all);
         }));
         scripts.set("spawn_particles", method(scripts, args -> {
             spawnParticles(args.arg1(), args.arg(2));
@@ -190,7 +200,8 @@ final class LuaPowerScriptApi {
         Map<UUID, LivingEntity> inside = new HashMap<>();
         final int[] taskId = new int[1];
         taskId[0] = taskController.runRepeating(1, 1, () -> {
-            if (!eliteEntity.exists() || eliteEntity.getLivingEntity() == null || !eliteEntity.getLivingEntity().isValid()) {
+            LivingEntity body = support.bossBody();
+            if (!eliteEntity.exists() || body == null || !body.isValid()) {
                 taskController.cancel(taskId[0]);
                 return;
             }
@@ -260,7 +271,7 @@ final class LuaPowerScriptApi {
         Map<String, Object> spec = (Map<String, Object>) LuaTableConverter.toJavaObject(specTable);
         LuaScriptRuntimeOwner runtimeOwner = zoneHandle == null ? new LuaScriptRuntimeOwner(definition.getFileName()) : zoneHandle.runtimeOwner;
         Location actionLocation = actionLocationValue == null || actionLocationValue.isnil()
-                ? eliteEntity.getLocation()
+                ? support.bossLocation()
                 : support.toLocation(actionLocationValue);
         ScriptRelativeVector vector = new ScriptRelativeVector(
                 new ScriptRelativeVectorBlueprint("__lua_vector__", definition.getFileName(), spec),
@@ -297,8 +308,9 @@ final class LuaPowerScriptApi {
     }
 
     private void damageTarget(LivingEntity target, double amount) {
-        if (eliteEntity.getLivingEntity() != null) {
-            target.damage(amount, eliteEntity.getLivingEntity());
+        LivingEntity body = support.bossBody();
+        if (body != null) {
+            target.damage(amount, body);
         } else {
             target.damage(amount);
         }
@@ -317,9 +329,7 @@ final class LuaPowerScriptApi {
     }
 
     private void setFacing(Collection<LivingEntity> targets, Vector direction) {
-        if (direction == null) {
-            return;
-        }
+        if (direction == null) return;
         for (LivingEntity target : targets) {
             Location location = target.getLocation();
             location.setDirection(direction);
@@ -405,6 +415,8 @@ final class LuaPowerScriptApi {
         private final LuaScriptRuntimeOwner runtimeOwner;
         private final ScriptZone scriptZone;
         private final ScriptActionData actionData;
+        private ScriptTargets fullTargets;
+        private ScriptTargets borderTargets;
 
         private LuaZoneHandle(LuaScriptRuntimeOwner runtimeOwner, ScriptZone scriptZone, ScriptActionData actionData) {
             this.runtimeOwner = runtimeOwner;
@@ -422,20 +434,33 @@ final class LuaPowerScriptApi {
         }
 
         private Collection<Location> resolveLocations(String targetType, LuaValue coverageValue) {
+            if (coverageValue == null || !coverageValue.isnumber())
+                return zoneTargets(targetType).getTargetLocations(actionData);
             Map<String, Object> targetSpec = new LinkedHashMap<>();
             targetSpec.put("targetType", targetType);
-            if (coverageValue != null && coverageValue.isnumber()) {
-                targetSpec.put("coverage", coverageValue.todouble());
-            }
+            targetSpec.put("coverage", coverageValue.todouble());
             ScriptTargets targets = new ScriptTargets(new ScriptTargetsBlueprint(targetSpec, "__lua_zone_target__", runtimeOwner.getFileName()), runtimeOwner);
             return targets.getTargetLocations(actionData);
         }
 
         private Collection<LivingEntity> resolveEntities(String targetType) {
+            return zoneTargets(targetType).getTargetEntities(actionData);
+        }
+
+        /**
+         * The plain full or border target for this zone, parsed once per handle. ScriptTargets holds only
+         * its blueprint and owner, so reusing it resolves exactly what a fresh copy would.
+         */
+        private ScriptTargets zoneTargets(String targetType) {
+            boolean border = "ZONE_BORDER".equals(targetType);
+            ScriptTargets cached = border ? borderTargets : fullTargets;
+            if (cached != null) return cached;
             Map<String, Object> targetSpec = new LinkedHashMap<>();
             targetSpec.put("targetType", targetType);
             ScriptTargets targets = new ScriptTargets(new ScriptTargetsBlueprint(targetSpec, "__lua_zone_target__", runtimeOwner.getFileName()), runtimeOwner);
-            return targets.getTargetEntities(actionData);
+            if (border) borderTargets = targets;
+            else if ("ZONE_FULL".equals(targetType)) fullTargets = targets;
+            return targets;
         }
 
         private boolean contains(LuaValue locationValue, String mode) {

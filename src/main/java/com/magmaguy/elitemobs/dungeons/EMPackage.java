@@ -8,12 +8,12 @@ import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.magmacore.menus.NightbreakSetupIcons;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
-import com.magmaguy.elitemobs.npcs.NPCEntity;
-import com.magmaguy.elitemobs.treasurechest.TreasureChest;
 import com.magmaguy.magmacore.menus.ContentPackage;
 import com.magmaguy.magmacore.nightbreak.NightbreakAccount;
 import com.magmaguy.magmacore.nightbreak.NightbreakContentManager;
 import com.magmaguy.magmacore.nightbreak.NightbreakManagedContent;
+import com.magmaguy.magmacore.nightbreak.NightbreakSetupMenuHelper;
+import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.ItemStackGenerator;
 import com.magmaguy.magmacore.util.Logger;
 import com.magmaguy.magmacore.util.SpigotMessage;
@@ -53,8 +53,6 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
     protected volatile NightbreakAccount.AccessInfo cachedAccessInfo = null;
     @Getter
     protected List<CustomBossEntity> customBossEntityList = new ArrayList<>();
-    protected List<TreasureChest> treasureChestList = new ArrayList<>();
-    protected List<NPCEntity> npcEntities = new ArrayList<>();
 
     public EMPackage(ContentPackagesConfigFields contentPackagesConfigFields) {
         this.contentPackagesConfigFields = contentPackagesConfigFields;
@@ -74,36 +72,131 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
     }
 
     public static void shutdown() {
+        BulkToggle batch = bulkToggle;
+        bulkToggle = null; // Invalidates callbacks from this generation before waiting for disk settlement.
+        if (batch != null) {
+            if (batch.flushTask != null) batch.flushTask.cancel();
+            if (batch.worker != null) reportSaveFailures(batch.worker.join());
+        }
         content.clear();
         emPackages.clear();
     }
 
-    /**
-     * Completes a batch of asynchronous configuration saves without blocking the server thread.
-     * Player feedback and the plugin reload are always handed back to Bukkit's main thread.
-     */
-    protected static void reloadAfterConfigurationSaves(Player player,
-                                                        Collection<? extends CompletableFuture<Void>> saves,
-                                                        String reloadingMessage,
-                                                        String contentType) {
-        CompletableFuture<Void> allSaves = CompletableFuture.allOf(saves.toArray(CompletableFuture[]::new));
-        allSaves.whenComplete((ignored, failure) -> {
+    // Server-thread admission owns intent; one worker receives only sealed file/string snapshots.
+    private static BulkToggle bulkToggle;
+
+    private static final class BulkToggle {
+        private final Map<java.nio.file.Path, MemberIntent> intents = new LinkedHashMap<>();
+        private final Player player;
+        private final String reloadingMessage;
+        private org.bukkit.scheduler.BukkitTask flushTask;
+        private CompletableFuture<List<MemberResult>> worker;
+        private BulkToggle(Player player, String reloadingMessage) {
+            this.player = player;
+            this.reloadingMessage = reloadingMessage;
+        }
+    }
+
+    private record MemberIntent(com.magmaguy.magmacore.config.CustomConfigFields fields, boolean enabled) { }
+    private record MemberSave(MemberIntent intent, File file, String contents) { }
+    private record MemberResult(MemberSave save, RuntimeException failure) { }
+
+    protected static boolean bulkMemberTogglesLocked() {
+        return bulkToggle != null && bulkToggle.worker != null;
+    }
+
+    protected static void submitBulkMemberSaves(Player player,
+            Collection<? extends com.magmaguy.magmacore.config.CustomConfigFields> members,
+            boolean enabled, String reloadingMessage) {
+        if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Content toggles require the server thread");
+        if (bulkMemberTogglesLocked()) throw new IllegalStateException("Content toggle already saving");
+        Map<java.nio.file.Path, MemberIntent> incoming = new LinkedHashMap<>();
+        for (var fields : members) {
+            try {
+                incoming.put(fields.getFile().getCanonicalFile().toPath(), new MemberIntent(fields, enabled));
+            } catch (java.io.IOException failure) {
+                throw new java.io.UncheckedIOException("Cannot identify content file " + fields.getFile(), failure);
+            }
+        }
+        if (bulkToggle == null) {
+            BulkToggle batch = new BulkToggle(player, reloadingMessage);
+            bulkToggle = batch;
+            try {
+                batch.flushTask = Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> flushBulkMemberSaves(batch));
+            } catch (RuntimeException failure) {
+                bulkToggle = null;
+                throw failure;
+            }
+        }
+        // Last same-tick intent wins, including opposing toggles and shared meta-package members.
+        bulkToggle.intents.putAll(incoming);
+    }
+
+    private static void flushBulkMemberSaves(BulkToggle batch) {
+        if (bulkToggle != batch || MetadataHandler.shutdownRequested) return;
+        List<MemberSave> saves = new ArrayList<>();
+        try {
+            for (var entry : batch.intents.entrySet()) {
+                MemberIntent intent = entry.getValue();
+                if (intent.fields().isEnabled() == intent.enabled()) continue;
+                var snapshot = new org.bukkit.configuration.file.YamlConfiguration();
+                snapshot.loadFromString(intent.fields().getWritableFileConfiguration().saveToString());
+                snapshot.set("isEnabled", intent.enabled());
+                saves.add(new MemberSave(intent, entry.getKey().toFile(), snapshot.saveToString()));
+            }
+        } catch (Exception failure) {
+            bulkToggle = null;
+            Logger.warn("Content toggle could not be prepared; no member was saved: " + failure);
+            if (batch.player != null && batch.player.isOnline())
+                Logger.sendMessage(batch.player, DungeonsConfig.getContentConfigurationSaveFailedMessage());
+            return;
+        }
+        if (saves.isEmpty()) { bulkToggle = null; return; }
+        batch.worker = CompletableFuture.supplyAsync(() -> {
+            List<MemberResult> results = new ArrayList<>();
+            for (MemberSave save : saves) {
+                try {
+                    com.magmaguy.magmacore.config.ConfigurationEngine.fileSaverSerialized(save.contents(), save.file());
+                    results.add(new MemberResult(save, null));
+                } catch (RuntimeException failure) {
+                    results.add(new MemberResult(save, failure));
+                }
+            }
+            return List.copyOf(results);
+        });
+        batch.worker.thenAccept(results -> {
             if (MetadataHandler.shutdownRequested) return;
             Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> {
-                if (MetadataHandler.shutdownRequested) return;
-                if (failure != null) {
-                    Throwable cause = failure.getCause() == null ? failure : failure.getCause();
-                    Logger.warn("Failed to save " + contentType + " content configuration: " + cause.getMessage());
-                    cause.printStackTrace();
-                    if (player.isOnline())
-                        Logger.sendMessage(player, DungeonsConfig.getContentConfigurationSaveFailedMessage());
-                    return;
+                if (bulkToggle != batch || MetadataHandler.shutdownRequested) return;
+                bulkToggle = null;
+                boolean failed = reportSaveFailures(results);
+                boolean changed = false;
+                for (MemberResult result : results) {
+                    if (result.failure() != null) continue;
+                    MemberIntent intent = result.save().intent();
+                    intent.fields().setEnabled(intent.enabled());
+                    intent.fields().getWritableFileConfiguration().set("isEnabled", intent.enabled());
+                    changed = true;
                 }
-
-                if (player.isOnline()) Logger.sendMessage(player, reloadingMessage);
-                ReloadCommand.reload(player.isOnline() ? player : Bukkit.getConsoleSender());
+                if (batch.player != null && batch.player.isOnline())
+                    Logger.sendMessage(batch.player, failed ? DungeonsConfig.getContentConfigurationSaveFailedMessage()
+                            : batch.reloadingMessage);
+                // Successful members are durable even if another file failed; reload once to expose that exact state.
+                if (changed) ReloadCommand.reload(batch.player != null && batch.player.isOnline()
+                        ? batch.player : Bukkit.getConsoleSender());
             });
         });
+    }
+
+    private static boolean reportSaveFailures(List<MemberResult> results) {
+        boolean failed = false;
+        for (MemberResult result : results) {
+            if (result.failure() == null) continue;
+            failed = true;
+            Logger.warn("Content member was not changed: " + result.save().file() + ": " + result.failure());
+        }
+        if (failed) Logger.warn("Content toggle partially failed; successful members remain saved. Failed files are listed above.");
+        return failed;
     }
 
     /**
@@ -153,16 +246,47 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
         }
     }
 
+    /**
+     * Install/uninstall feedback that tolerates a missing player: setup actions can come from the
+     * console or automation, where the message belongs in the server log instead of a chat window.
+     */
+    protected static void notify(Player player, String message) {
+        if (player != null) player.sendMessage(message);
+        else com.magmaguy.magmacore.util.Logger.info(message);
+    }
+
     public void setupMenuToggle(Player player) {
-        if (isInstalled) {
-            doUninstall(player);
+        // Dispatch on freshly derived state, mirroring ContentPackage#onClick, so the
+        // command path and the setup menu agree. The old flag checks read isInstalled /
+        // isDownloaded directly, which only ratchet true during menu rendering — a
+        // package that was never rendered (or was rebuilt by the reload every toggle
+        // triggers) answered from stale state.
+        if (isComingSoon()) {
+            doShowComingSoon(player);
             return;
         }
-        if (isDownloaded) {
-            doInstall(player);
-            return;
+        switch (getContentState()) {
+            case INSTALLED -> doUninstall(player);
+            case NOT_INSTALLED -> doInstall(player);
+            case NEEDS_ACCESS, OUT_OF_DATE_NO_ACCESS -> doShowAccessInfo(player);
+            default -> doDownload(player);
         }
-        doDownload(player);
+    }
+
+    @Override
+    public boolean isComingSoon() {
+        return NightbreakContentManager.isComingSoon(this);
+    }
+
+    @Override
+    protected ItemStack getComingSoonItemStack() {
+        return NightbreakSetupMenuHelper.createComingSoonItem(getDisplayName(),
+                contentPackagesConfigFields.getSetupMenuDescription());
+    }
+
+    @Override
+    protected void doShowComingSoon(Player player) {
+        notify(player, ChatColorConverter.convert("&b" + getDisplayName() + "&b is coming soon. It isn't released yet."));
     }
 
     protected ItemStack getInstalledItemStack() {
@@ -190,32 +314,14 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
     }
 
     protected ItemStack getNotDownloadedItemStack() {
-        // Determine icon based on account token and access
-        String modelId;
-        String slug = contentPackagesConfigFields.getNightbreakSlug();
-
-        if (slug == null || slug.isEmpty()) {
-            // No Nightbreak integration - show unlocked (can download manually)
-            modelId = NightbreakSetupIcons.MODEL_UNLOCKED;
-        } else if (!NightbreakAccount.hasToken()) {
-            // Has Nightbreak slug but no token - show locked unlinked
-            modelId = NightbreakSetupIcons.MODEL_LOCKED_UNLINKED;
-        } else if (cachedAccessInfo != null && cachedAccessInfo.hasAccess) {
-            // Has token and access - show unlocked (can download)
-            modelId = NightbreakSetupIcons.MODEL_UNLOCKED;
-        } else {
-            // Has token but no access - show locked unpaid
-            modelId = NightbreakSetupIcons.MODEL_LOCKED_UNPAID;
-        }
-
-        return generateItemStackWithIcon(
-                List.of(DungeonsConfig.getContentNotDownloadedLine1(), DungeonsConfig.getContentNotDownloadedLine2()),
-                Material.YELLOW_STAINED_GLASS_PANE,
-                modelId);
+        return NightbreakSetupMenuHelper.createNotDownloadedItem(contentPackagesConfigFields.getName(),
+                contentPackagesConfigFields.getSetupMenuDescription(), getNightbreakSlug(), cachedAccessInfo,
+                List.of(DungeonsConfig.getContentNotDownloadedLine1(), DungeonsConfig.getContentNotDownloadedLine2()));
     }
 
     protected ItemStack getNeedsAccessItemStack() {
         List<String> tooltip = new ArrayList<>();
+        tooltip.add(NightbreakSetupMenuHelper.lockedLabel(getNightbreakSlug()));
         tooltip.add(DungeonsConfig.getContentNeedAccessMessage());
         tooltip.add(DungeonsConfig.getContentAccessClickMessage());
         if (cachedAccessInfo != null) {
@@ -298,7 +404,7 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
         return itemStack;
     }
 
-    private ItemStack generateItemStackWithIcon(List<String> specificTooltip, Material material, String modelId) {
+    protected ItemStack generateItemStackWithIcon(List<String> specificTooltip, Material material, String modelId) {
         List<String> tooltip = new ArrayList<>(specificTooltip);
         tooltip.addAll(contentPackagesConfigFields.getSetupMenuDescription());
         // Use the actual material - resource pack shows custom icon, fallback shows colored glass pane
@@ -317,15 +423,17 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
     }
 
     private List<String> installedLore() {
+        String action = normalizedInstalledLoreLine(DungeonsConfig.getContentInstalledLine2(),
+                "Click to uninstall!", "Click to uninstall.", "&7");
+        if (!canDisable()) action = "&7Click for removal information.";
+        else if (action.equals("&7Click to uninstall.") || action.equals("§7Click to uninstall."))
+            action = "&7Click to disable (confirmation required).";
         return List.of(
                 normalizedInstalledLoreLine(DungeonsConfig.getContentInstalledLine1(),
                         "Content is installed!",
                         "Content is installed and up to date.",
                         "&a"),
-                normalizedInstalledLoreLine(DungeonsConfig.getContentInstalledLine2(),
-                        "Click to uninstall!",
-                        "Click to uninstall.",
-                        "&7"));
+                action);
     }
 
     private static String normalizedInstalledLoreLine(String configuredLine,
@@ -366,16 +474,21 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
             return;
         }
 
+        if (NightbreakContentManager.isUnreleased(this)) {
+            doShowComingSoon(player);
+            return;
+        }
+
         // If no account token is registered, prompt user
         if (!NightbreakAccount.hasToken()) {
             Logger.sendSimpleMessage(player, DungeonsConfig.getContentDownloadSeparator());
             Logger.sendSimpleMessage(player, DungeonsConfig.getContentNightbreakPromptLine1());
             player.spigot().sendMessage(
                     SpigotMessage.simpleMessage(DungeonsConfig.getContentNightbreakPromptLine2()),
-                    SpigotMessage.hoverLinkMessage(
-                            InitializeConfig.getAccountLinkDisplay(),
-                            InitializeConfig.getAccountLinkHover(),
-                            "https://nightbreak.io/account/"));
+                    SpigotMessage.commandHoverMessage(
+                            InitializeConfig.getNightbreakLoginDisplay(),
+                            InitializeConfig.getNightbreakLoginHover(),
+                            "/nightbreaklogin"));
             Logger.sendSimpleMessage(player, DungeonsConfig.getContentNightbreakPromptLine3());
             player.spigot().sendMessage(
                     SpigotMessage.simpleMessage(DungeonsConfig.getContentNightbreakPromptLine4()),
@@ -466,45 +579,19 @@ public abstract class EMPackage extends ContentPackage implements NightbreakMana
         player.sendMessage(DungeonsConfig.getContentInvalidTokenMessage());
         player.spigot().sendMessage(
                 SpigotMessage.simpleMessage(DungeonsConfig.getContentInvalidTokenInstructions()),
-                SpigotMessage.hoverLinkMessage(
-                        InitializeConfig.getAccountLinkDisplay(),
-                        InitializeConfig.getAccountLinkHover(),
-                        "https://nightbreak.io/account/"));
+                SpigotMessage.commandHoverMessage(
+                        InitializeConfig.getNightbreakLoginDisplay(),
+                        InitializeConfig.getNightbreakLoginHover(),
+                        "/nightbreaklogin"));
     }
 
     protected ContentState getContentState() {
-        // Check for out-of-date installed content first
-        if (isInstalled && outOfDate) {
-            String slug = contentPackagesConfigFields.getNightbreakSlug();
-            if (slug != null && !slug.isEmpty() && NightbreakAccount.hasToken()) {
-                // If we have cached access info showing access, can update
-                if (cachedAccessInfo != null && cachedAccessInfo.hasAccess) {
-                    return ContentState.OUT_OF_DATE_UPDATABLE;
-                }
-                // If we have cached access info showing no access, can't update
-                if (cachedAccessInfo != null && !cachedAccessInfo.hasAccess) {
-                    return ContentState.OUT_OF_DATE_NO_ACCESS;
-                }
-                // No cached info yet - default to updatable (will check on click)
-                return ContentState.OUT_OF_DATE_UPDATABLE;
-            }
-            // No slug or no token - show as updatable (manual download)
-            return ContentState.OUT_OF_DATE_UPDATABLE;
-        }
-
+        boolean denied = NightbreakSetupMenuHelper.accessDenied(getNightbreakSlug(), cachedAccessInfo);
+        if (isInstalled && outOfDate)
+            return denied ? ContentState.OUT_OF_DATE_NO_ACCESS : ContentState.OUT_OF_DATE_UPDATABLE;
         if (isInstalled) return ContentState.INSTALLED;
         if (isDownloaded) return ContentState.NOT_INSTALLED;
-
-        // Check if this content requires Nightbreak access
-        String slug = contentPackagesConfigFields.getNightbreakSlug();
-        if (slug != null && !slug.isEmpty() && NightbreakAccount.hasToken()) {
-            // If we have cached access info showing no access, show NEEDS_ACCESS
-            if (cachedAccessInfo != null && !cachedAccessInfo.hasAccess) {
-                return ContentState.NEEDS_ACCESS;
-            }
-        }
-
-        return ContentState.NOT_DOWNLOADED;
+        return denied ? ContentState.NEEDS_ACCESS : ContentState.NOT_DOWNLOADED;
     }
 
     public boolean isOutOfDate() {

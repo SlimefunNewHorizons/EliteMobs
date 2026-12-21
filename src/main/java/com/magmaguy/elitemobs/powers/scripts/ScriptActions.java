@@ -37,8 +37,10 @@ public class ScriptActions {
             scriptAction.runScript(previousActionData, landingLocation);
     }
 
-    public boolean isValid() {
-        return true;
+
+    /** Cancels action work when the owning script is removed or replaced. */
+    void close(boolean finishDeathActions) {
+        scriptActionsList.forEach(action -> action.close(finishDeathActions));
     }
 
 }

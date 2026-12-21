@@ -4,7 +4,6 @@ import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
-import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
 import org.bukkit.entity.LivingEntity;
@@ -48,18 +47,6 @@ public class ExecutionerSkill extends SkillBonus implements ConditionalSkill {
         return scaled(BASE_DAMAGE_BONUS, 0.008, skillLevel);
     }
 
-    public static double applyExecuteBonus(Player player, EliteMobDamagedByPlayerEvent event, double damage) {
-        if (!activePlayers.contains(player.getUniqueId())) return damage;
-        EliteEntity target = event.getEliteMobEntity();
-        if (target == null || target.getLivingEntity() == null) return damage;
-        LivingEntity entity = target.getLivingEntity();
-        if (entity.getHealth() / entity.getMaxHealth() > HEALTH_THRESHOLD) return damage;
-
-        int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.AXES);
-        double bonus = BASE_DAMAGE_BONUS + (skillLevel * 0.008);
-        return damage * (1 + bonus);
-    }
-
     @Override
     public void applyBonus(Player player, int skillLevel) { activePlayers.add(player.getUniqueId()); }
     @Override
@@ -77,9 +64,6 @@ public class ExecutionerSkill extends SkillBonus implements ConditionalSkill {
                 "executeBonus", String.format("%.0f", getConditionalBonus(skillLevel) * 100)
         ));
     }
-
-    @Override
-    public TestStrategy getTestStrategy() { return TestStrategy.CONDITION_SETUP; }
     @Override
     public double getBonusValue(int skillLevel) { return getConditionalBonus(skillLevel); }
     @Override

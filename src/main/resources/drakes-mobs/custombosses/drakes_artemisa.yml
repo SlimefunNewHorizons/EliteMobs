@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: SKELETON
+name: "$bossLevel &a&lArtemisa, Cazadora Lunar"
+level: dynamic
+healthMultiplier: 5.0
+damageMultiplier: 1.6
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- movement_speed.yml
+- attack_blinding.lua
+- attack_poison.yml

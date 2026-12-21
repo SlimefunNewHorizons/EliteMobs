@@ -1,0 +1,785 @@
+# Files matching these retirement rules are preserved by MagmaCore
+# before configuration loading. Current defaults regenerate through their owners.
+# Regenerate Casus when his quest list exactly matches either older default.
+# The current four-quest default and other quest lists do not match.
+npcs:
+  # The old built-in Saint Nick and his lost-presents quest are retired (2026-12-09);
+  # Christmas Events Premium brings its own Saint Nick to the Guild. Archive
+  # EliteMobs' own copies, edited or not; nothing regenerates them.
+  - files: [santa.yml]
+    key: questFileName
+    value: [xmas_quest_0.yml]
+  - files: [guide_1.yml]
+    key: questFileName
+    value: [ag_welcome_quest_1.yml]
+  - files: [guide_1.yml]
+    key: questFileName
+    value: [ag_welcome_quest_1.yml, ag_adventurer_training.yml]
+  # Scrap is retired with its scrapper, enhancer, refiner and smelter NPCs, which
+  # no longer spawn. Archive EliteMobs' own copies of them, edited or not.
+  - files: [scrapper_config.yml]
+    key: interactionType
+    value: SCRAPPER
+  - files: [enhancer_config.yml]
+    key: interactionType
+    value: ENHANCER
+  - files: [refiner_config.yml]
+    key: interactionType
+    value: REFINER
+  - files: [smelter.yml]
+    key: interactionType
+    value: SMELTER
+  # Repairs cost coins now. Regenerate Reggie while his greetings still offer
+  # repairs for scrap.
+  - files: [repairman_config.yml]
+    key: greetings
+    value:
+      - Get your items repaired!
+      - Repairing items for scrap!
+      - Turn that scrap into durability!
+      - Need a repair?
+      - Got damaged items?
+
+# Scotty does not spawn with scrolls disabled. Regenerate the old welcome quest
+# without his objective; its replacement no longer matches this rule.
+customquests:
+  # Regenerate the three bundled quests with class-specific weapon choices.
+  # Match their former reward lists exactly, including order and quantities.
+  - files: [ag_welcome_quest_1.yml]
+    key: customRewards
+    value:
+      - 'filename=magmaguys_toothpick.yml:amount=1:chance=1'
+      - 'currencyAmount=750:amount=1:chance=1'
+  - files: [ag_adventurer_training.yml]
+    key: customRewards
+    value:
+      - 'filename=ag_adventurer_helmet.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_chestplate.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_leggings.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_boots.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_sword.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_axe.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_bow.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_crossbow.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_trident.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_scythe.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_mace.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_spear.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_staff.yml:amount=1:chance=1'
+      - 'filename=ag_adventurer_wand.yml:amount=1:chance=1'
+  - files: [test_quest.yml]
+    key: customRewards
+    value:
+      - 'filename=magmaguys_toothpick.yml:amount=1:chance=1'
+  # The old built-in Christmas quest went with the old Saint Nick (see npcs).
+  - files: [xmas_quest_0.yml]
+    key: customObjectives.Objective1.filename
+    value: xmas_lost_present.yml
+  - files: [ag_welcome_quest_1.yml]
+    key: customObjectives.Objective13.filename
+    value: scroll_applier_config.yml
+  # Kelly is gone, so her talk-to objective could never be finished. Regenerate
+  # the quest without it, edited or not, and while Reggie's line asks for scrap.
+  - files: [ag_welcome_quest_1.yml]
+    key: customObjectives.Objective9.filename
+    value: scrapper_config.yml
+  - files: [ag_welcome_quest_1.yml]
+    key: customObjectives.Objective8.dialog
+    value:
+      - "&8[&aReggie&8]&f Need your Elite items repaired? Just bring me some scrap, and I'll make them as good as new!"
+      - Remember, the higher the level of your scrap, the better I can repair you Elite item!
+
+# Death's Embrace described its old 20% heal and 60s cooldown before its rebalance.
+skillbonuses:
+  - files: [hoes_deaths_embrace.yml]
+    key: description
+    value: ['&7Cheat death once and', '&7revive with 20% health. 60s CD.']
+  # Skill text from EliteMobs 10.9.14 that disagreed with what the skills do: cooldowns
+  # that are shorter at every level a skill can be used, Momentum's stack cap, decay
+  # timers, Reactive Shielding's trigger, Timber's shield disable and Overdraw's 3x.
+  # A file is archived while it still carries one of these old texts; files whose
+  # text was changed stay in place. The balance keys that 10.9.14 also wrote are
+  # no longer read, and the regenerated files no longer have them.
+  - files: [armor_adrenaline_surge.yml]
+    key: description
+    value:
+      - '&7Gain combat buffs when'
+      - '&7health drops below 30%. 45s CD.'
+  - files: [armor_adrenaline_surge.yml]
+    key: loreTemplates
+    value:
+      - '&7Gain buffs when health drops below 30%'
+      - '&7Buffs: Speed, Strength, Resistance'
+      - '&7Duration: $duration'
+      - '&7Cooldown: $cooldown'
+  - files: [armor_last_stand.yml]
+    key: description
+    value:
+      - '&7Survive fatal damage with'
+      - '&71 heart. 120s cooldown.'
+  - files: [armor_last_stand.yml]
+    key: loreTemplates
+    value:
+      - '&7Survive a fatal blow once per cooldown'
+      - '&7Prevents death and restores you to 1 HP'
+      - '&7Cooldown: $cooldown'
+  - files: [armor_reactive_shielding.yml]
+    key: description
+    value:
+      - '&7Big hits activate a shield'
+      - '&7that reduces damage. 30s CD.'
+  - files: [armor_reactive_shielding.yml]
+    key: loreTemplates
+    value:
+      - '&7Activate damage reduction shield when taking a big hit'
+      - '&7Triggers on hits dealing 20%+ of max health'
+      - '&7Shield Reduction: $shieldReduction%'
+      - '&7Shield Duration: $shieldDuration'
+      - '&7Cooldown: $cooldown'
+  - files: [armor_second_wind.yml]
+    key: description
+    value:
+      - '&7Heal when health drops'
+      - '&7below 25%. 60s cooldown.'
+  - files: [axes_momentum.yml]
+    key: description
+    value:
+      - '&7Consecutive hits increase'
+      - '&7damage. Stacks up to 5 times.'
+  - files: [axes_timber.yml]
+    key: description
+    value:
+      - '&7Bonus damage and hits'
+      - '&7disable enemy shields.'
+  - files: [axes_timber.yml]
+    key: loreTemplates
+    value:
+      - '&7Damage Bonus: &f+$damageBonus%'
+      - '&7Shield Disable: &f+$shieldDisable%'
+  - files: [bows_barrage.yml]
+    key: loreTemplates
+    value:
+      - '&7Bonus per Stack: &f$bonusPerStack%'
+      - '&7Max Stacks: &f$maxStacks'
+      - '&7Stack Decay: &f3 seconds'
+  - files: [bows_dead_eye.yml]
+    key: description
+    value:
+      - '&7Critical hits deal massive'
+      - '&7bonus damage. 45s cooldown.'
+  - files: [bows_overdraw.yml]
+    key: loreTemplates
+    value:
+      - '&7Base Bonus: &f$baseBonus%'
+      - '&7Max Overdraw: &f3x bonus'
+      - '&7Requires full draw'
+  - files: [crossbows_arrow_rain.yml]
+    key: description
+    value:
+      - '&7Rain arrows on your target.'
+      - '&730s cooldown.'
+  - files: [hoes_soul_siphon.yml]
+    key: loreTemplates
+    value:
+      - '&7Bonus per Stack: &f+$bonusPerStack%'
+      - '&7Max Stacks: &f$maxStacks'
+      - '&7Max Bonus: &f+$maxBonus%'
+      - '&7Stacks decay after 30s'
+  - files: [hoes_spectral_scythe.yml]
+    key: description
+    value:
+      - '&7Launch a spectral scythe'
+      - '&7projectile. 25s CD.'
+  - files: [maces_avatar_of_judgment.yml]
+    key: description
+    value:
+      - '&7Become an avatar of divine wrath.'
+      - '&7Massive damage boost for 10s. 90s CD.'
+  - files: [maces_consecration.yml]
+    key: description
+    value:
+      - '&7Create holy ground that'
+      - '&7damages enemies within. 25s CD.'
+  - files: [maces_divine_shield.yml]
+    key: description
+    value:
+      - '&7When taking fatal damage,'
+      - '&7become invulnerable briefly. 120s CD.'
+  - files: [maces_hammer_of_wrath.yml]
+    key: description
+    value:
+      - '&7Deal massive damage to'
+      - '&7enemies below 30% health. 30s CD.'
+  - files: [maces_righteous_fury.yml]
+    key: loreTemplates
+    value:
+      - '&7Max Stacks: &f$maxStacks'
+      - '&7Damage/Stack: &f+$damagePerStack%'
+      - '&7Decay: &f5 seconds'
+  - files: [maces_shatter.yml]
+    key: description
+    value:
+      - '&7Slam the ground, damaging'
+      - '&7and slowing nearby enemies. 15s CD.'
+  - files: [spears_impaler.yml]
+    key: description
+    value:
+      - '&7Pin an enemy in place,'
+      - '&7dealing massive damage. 45s CD.'
+  - files: [spears_vanguard.yml]
+    key: description
+    value:
+      - '&7Charge forward, damaging'
+      - '&7enemies in your path. 20s CD.'
+  - files: [spears_vortex_thrust.yml]
+    key: description
+    value:
+      - '&7Pull nearby enemies toward'
+      - '&7your target. 18s CD.'
+  - files: [tridents_leviathan_wrath.yml]
+    key: description
+    value:
+      - '&7Unleash devastating AOE attack'
+      - '&7with lightning. 60s CD.'
+  - files: [tridents_returning_haste.yml]
+    key: loreTemplates
+    value:
+      - '&7Max Stacks: &f$maxStacks'
+      - '&7Per Stack: &f+$bonusPerStack%'
+      - '&7Max Bonus: &f+$maxBonus%'
+      - '&7Decay: &f5 seconds'
+  - files: [tridents_tidal_surge.yml]
+    key: description
+    value:
+      - '&7Create a wave that knocks'
+      - '&7back nearby enemies. 20s CD.'
+  # The other skill files EliteMobs 10.9.14 wrote carry balance numbers that skills
+  # no longer read; their text is unchanged. Each rule below holds the number
+  # 10.9.14 wrote for each listed file, so a file is archived while that number is
+  # still the shipped one and kept when it was changed. Current files no longer
+  # have these keys.
+  - files:
+      - axes_stagger.yml
+      - bows_multishot.yml
+      - staves_concussive_blast.yml
+      - staves_phoenix_mantle.yml
+      - staves_repel.yml
+      - wands_chilling_bolt.yml
+    key: baseValue
+    value: 0
+  - files:
+      - armor_evasion.yml
+      - armor_fortify.yml
+      - armor_retaliation.yml
+      - crossbows_suppressing_fire.yml
+      - hoes_reapers_harvest.yml
+      - hoes_soul_drain.yml
+      - spears_legions_discipline.yml
+      - staves_stoke_the_flames.yml
+      - swords_flurry.yml
+      - tridents_poseidons_favor.yml
+      - tridents_snare.yml
+      - tridents_undertow.yml
+      - wands_echo_bolt.yml
+      - wands_spellweave.yml
+    key: baseValue
+    value: 1
+  - files:
+      - axes_devastating_blow.yml
+      - swords_lacerate.yml
+      - wands_spell_mirror.yml
+    key: baseValue
+    value: 2
+  - files:
+      - axes_wound.yml
+      - swords_vorpal_strike.yml
+    key: baseValue
+    value: 3
+  - files: [swords_riposte.yml]
+    key: cooldownSeconds
+    value: 10
+  - files:
+      - staves_sunfall.yml
+      - wands_starfall_volley.yml
+    key: cooldownSeconds
+    value: 20
+  - files: [hoes_deaths_embrace.yml]
+    key: cooldownSeconds
+    value: 120
+  - files:
+      - bows_rangers_focus.yml
+      - hoes_harvester.yml
+      - staves_battlemages_guard.yml
+      - staves_wildfire.yml
+      - swords_swift_strikes.yml
+      - wands_arcane_ward.yml
+      - wands_unravel.yml
+    key: scalingPerLevel
+    value: 0.001
+  - files:
+      - bows_pack_hunter.yml
+      - maces_concussion.yml
+      - spears_phalanx.yml
+      - staves_scorched_earth.yml
+      - swords_expose_weakness.yml
+      - wands_hex_brand.yml
+    key: scalingPerLevel
+    value: 0.002
+  - files: [tridents_depth_charge.yml]
+    key: scalingPerLevel
+    value: 0.0025
+  - files:
+      - bows_frostbite.yml
+      - maces_crushing_blow.yml
+      - spears_polearm_mastery.yml
+      - swords_poise.yml
+      - wands_duelists_focus.yml
+    key: scalingPerLevel
+    value: 0.003
+  - files:
+      - armor_battle_hardened.yml
+      - bows_hunters_mark.yml
+      - staves_smolder.yml
+    key: scalingPerLevel
+    value: 0.004
+  - files:
+      - crossbows_heavy_bolts.yml
+      - crossbows_steady_aim.yml
+      - maces_judgment.yml
+      - spears_first_strike.yml
+      - swords_duelist.yml
+      - swords_parry.yml
+      - wands_arcing_bolt.yml
+    key: scalingPerLevel
+    value: 0.005
+  - files:
+      - armor_iron_stance.yml
+      - staves_immolate.yml
+    key: scalingPerLevel
+    value: 0.006
+  - files: [tridents_riptide_mastery.yml]
+    key: scalingPerLevel
+    value: 0.007
+  - files: [crossbows_hunters_prey.yml]
+    key: scalingPerLevel
+    value: 0.008
+  - files:
+      - armor_grit.yml
+      - bows_ricochet.yml
+      - bows_wind_runner.yml
+      - crossbows_explosive_tip.yml
+      - crossbows_quick_reload.yml
+      - hoes_death_mark.yml
+      - hoes_grim_reach.yml
+      - hoes_reap_what_you_sow.yml
+      - hoes_scythe_sweep.yml
+      - spears_impaling_strike.yml
+      - spears_long_reach.yml
+      - spears_precision_thrust.yml
+      - swords_finishing_flourish.yml
+      - tridents_impale.yml
+    key: scalingPerLevel
+    value: 0.01
+  - files:
+      - axes_executioner.yml
+      - crossbows_first_blood.yml
+      - tridents_storm_caller.yml
+    key: scalingPerLevel
+    value: 0.015
+  - files: [maces_stunning_force.yml]
+    key: scalingPerLevel
+    value: 0.02
+
+# Weapon menus from before Dali's menu art keep slots outside its frames. The
+# current layout moves wands from 25 to 24, so only unedited menus match.
+menus:
+  - files: [skill_bonus_menu.yml]
+    key: wandsSlot
+    value: 25
+  # The scrapper menu is retired with scrap.
+  - scrapChance
+  # Menu keys nothing has read since 10.9.14. Remove each one in place while it
+  # holds a value a release wrote; an edited value and the rest of the menu stay.
+  - files: [custom_quest_screen.yml]
+    removeKey: turnedInHoverLines
+    shippedValues: ['&8Already turned in!']
+  - files: [player_status_screen.yml]
+    removeKey: skillsItemDisplayName
+    shippedValues: ['&5&lSkills', '<g:#6D3AA8:#A855F7>⚗ Skills</g>']
+  - files: [player_status_screen.yml]
+    removeKey: skillsItemLore1
+    shippedValues: ['&7View your skill levels']
+  - files: [player_status_screen.yml]
+    removeKey: skillsItemLore2
+    shippedValues: ['&7and XP progress.']
+  - files: [player_status_screen.yml]
+    removeKey: skillsItemClickLore
+    shippedValues: ['&eClick to view!']
+
+enchantments:
+  - maxLevelV2
+  # Earlier bundled enchantment scripts, such as grappling_hook.lua before the platform-rim fix.
+  # Only unedited copies match; the current defaults are never listed, and customized scripts stay.
+  - files: [flamethrower.lua]
+    sha256:
+      - def720bbca122e6cb2b25a51747ac426d93565f8352f568aa59aed944bb8b0c4
+  - files: [grappling_hook.lua]
+    sha256:
+      - 06e885bdee32e7fa3611de5573a296e7cef6c082ecac1be5e45dacab4778202e
+      - 5611dc61cb4c50c754406a22472a81dfb8019a62708162ed70d1e91515766ecb
+  - files: [ice_breaker.lua]
+    sha256:
+      - 557cf0669a22eef5bd0f2e80fa01bce894631df15ce5494121cd841b851ab648
+
+# Match the retired name before the comma in an enchantments list entry;
+# preserve other custom items.
+customitems:
+  # Elite scrap is retired (repairs cost coins) and no longer regenerates.
+  # Scrap players still hold is recognized by its tags and exchanged for coins.
+  - files:
+      - elite_scrap_tiny.yml
+      - elite_scrap_small.yml
+      - elite_scrap_medium.yml
+      - elite_scrap_large.yml
+      - elite_scrap_huge.yml
+    key: enchantments
+    listEntryNames: [repair]
+  - files:
+      - elite_scrap_tiny.yml
+      - elite_scrap_small.yml
+      - elite_scrap_medium.yml
+      - elite_scrap_large.yml
+      - elite_scrap_huge.yml
+    key: consumable.type
+    value: repair_scrap
+
+  # Retired shipped books and acquisition items. Custom copies are not matched.
+  - files:
+      - enchanted_book_critical_strikes.yml
+    key: enchantments
+    listEntryNames: [critical_strikes]
+  - files:
+      - enchanted_book_drilling.yml
+    key: enchantments
+    listEntryNames: [drilling]
+  - files:
+      - enchanted_book_earthquake.yml
+    key: enchantments
+    listEntryNames: [earthquake]
+  - files:
+      - enchanted_book_arrow_damage.yml
+      - enchanted_book_arrow_fire.yml
+      - enchanted_book_arrow_infinite.yml
+      - enchanted_book_arrow_knockback.yml
+      - enchanted_book_channeling.yml
+      - enchanted_book_damage_all.yml
+      - enchanted_book_damage_arthropods.yml
+      - enchanted_book_damage_undead.yml
+      - enchanted_book_depth_strider.yml
+      - enchanted_book_dig_speed.yml
+      - enchanted_book_durability.yml
+      - enchanted_book_frost_walker.yml
+      - enchanted_book_impaling.yml
+      - enchanted_book_knockback.yml
+      - enchanted_book_loot_bonus_blocks.yml
+      - enchanted_book_loot_bonus_mobs.yml
+      - enchanted_book_loyalty.yml
+      - enchanted_book_luck.yml
+      - enchanted_book_lure.yml
+      - enchanted_book_mending.yml
+      - enchanted_book_multishot.yml
+      - enchanted_book_oxygen.yml
+      - enchanted_book_piercing.yml
+      - enchanted_book_protection_environmental.yml
+      - enchanted_book_protection_explosions.yml
+      - enchanted_book_protection_fall.yml
+      - enchanted_book_protection_fire.yml
+      - enchanted_book_protection_projectile.yml
+      - enchanted_book_quick_charge.yml
+      - enchanted_book_riptide.yml
+      - enchanted_book_silk_touch.yml
+      - enchanted_book_soul_speed.yml
+      - enchanted_book_sweeping_edge.yml
+      - enchanted_book_thorns.yml
+      - enchanted_book_water_worker.yml
+    key: enchantments
+    listEntryNames: [enchanted_source]
+  - files:
+      - enchanted_book_flamethrower.yml
+    key: enchantments
+    listEntryNames: [flamethrower]
+  - files:
+      - grappling_arrow.yml
+    key: enchantments
+    listEntryNames: [grappling_hook]
+  - files:
+      - enchanted_book_hunter.yml
+    key: enchantments
+    listEntryNames: [hunter]
+  - files:
+      - enchanted_book_ice_breaker.yml
+    key: enchantments
+    listEntryNames: [ice_breaker]
+  - files:
+      - enchanted_book_lightning.yml
+    key: enchantments
+    listEntryNames: [lightning]
+  - files:
+      - enchanted_book_loud_strikes.yml
+    key: enchantments
+    listEntryNames: [loud_strikes]
+  - files:
+      - elite_lucky_ticket.yml
+    key: enchantments
+    listEntryNames: [lucky_source]
+  - files:
+      - enchanted_book_meteor_shower.yml
+      - meteor_shower_scroll.yml
+    key: enchantments
+    listEntryNames: [meteor_shower]
+  - files:
+      - enchanted_book_plasma_boots.yml
+    key: enchantments
+    listEntryNames: [plasma_boots]
+  - files:
+      - summon_merchant_scroll.yml
+    key: enchantments
+    listEntryNames: [summon_merchant]
+  - files:
+      - summon_wolf_scroll.yml
+    key: enchantments
+    listEntryNames: [summon_wolf]
+  - files:
+      - unbind_scroll.yml
+    key: enchantments
+    listEntryNames: [unbind]
+
+powers:
+  # Earlier bundled premade Lua powers, such as ender_dragon_shockwave.lua before its 10.9.7 fix.
+  # Only unedited copies match; the current defaults are never listed, and customized powers stay.
+  - files: [arrow_rain.lua]
+    sha256:
+      - 2956900900af7fcebb04aa00e818fb094b2e503fbfb632aac8da85a3b0138564
+  - files: [attack_arrow.lua]
+    sha256:
+      - 5a881c8f917a0a706def9d5500decd79bd895053502465e051d274e86e43b47f
+  - files: [attack_confusing.lua]
+    sha256:
+      - 88c2deaa3f830398d473839d457ad85647a453769d420a837ee381637b6e1086
+  - files: [attack_freeze.lua]
+    sha256:
+      - d904a022ab7816f7311739c435f5dc986cb0bbd376d6e4de8f21b0466be6b010
+  - files: [attack_gravity.lua]
+    sha256:
+      - 9df36d37c652ecc01d3c6acfa6ddf4a54518aa838b2b01c3f27226687069e5e1
+  - files: [attack_web.lua]
+    sha256:
+      - 204a7113a5d10cdab92d3b67c6c40eac15a95820c8fb07778c4b3c578c2647c6
+  - files: [bullet_hell.lua]
+    sha256:
+      - 8da3db1ebc96d70db065b818d233bd8f12dac5bf1c1d4be335d701d59a6d1b8d
+  - files: [channel_healing.lua]
+    sha256:
+      - 560cbc86f192db4b0a76c74ea4c828b13e300de21ddb801a4a9af189f53c3181
+  - files: [corpse.lua]
+    sha256:
+      - 73e8627100d14bd4b3d5391b4359b8ca061ff6a0d0c888f8f4528fb6cc056fd1
+  - files: [ender_dragon_aimed_fireball.lua]
+    sha256:
+      - ac6cc0ca5df7551edb4f5375bf26e2b2e2a614316b25d1e7a878745272089f17
+  - files: [ender_dragon_arrow_bombardment.lua]
+    sha256:
+      - 51be1a0debb5fe88f7cf81e26c40824e943324fe31b2d6e4cf3516b12e0a1171
+  - files: [ender_dragon_ender_fireball_bombardment.lua]
+    sha256:
+      - 3d60ae188d98c19e9bca7d46898d0ac1458f0d1bd323ab797fb3b679af329e7a
+  - files: [ender_dragon_endermite_bombardment.lua]
+    sha256:
+      - 542ad3268696056f17c023ee17a6165411420a5a51400f0061ae6b7d78e36ad0
+  - files: [ender_dragon_fireball_bombardment.lua]
+    sha256:
+      - 3e681bfa7ed8e995cf28ebef5593a235f8c1e17ce20065725d8de025452c8c0b
+  - files: [ender_dragon_potion_bombardment.lua]
+    sha256:
+      - 580ced2eb9a45972fbdf814011c3dc97a874578e2cbf6b5096d15471912746b7
+  - files: [ender_dragon_shockwave.lua]
+    sha256:
+      - 551c7bd920158f981de0c6aa980e0a1925f3b348b0f638ef7c35d2f2817e0dc3
+  - files: [ender_dragon_tornado.lua]
+    sha256:
+      - 062b44d7924eab83595d9c4751d08903d03cc8dd640bf009f90457686b230637
+      - d91abeabb69c3f07260be9f11e6f5b626db9f62114cb024f9eb0536a5f51b151
+  - files: [flame_pyre.lua]
+    sha256:
+      - 11dc8bbfe6450e04030161a882366cc8dfaff1c5fc13112ddd7abb4eebf2be9f
+  - files: [flamethrower.lua]
+    sha256:
+      - 06f421e529911b52b53e947448df2fcb3dbdf5e55064878461ac484ad6386536
+  - files: [frost_cone.lua]
+    sha256:
+      - dab18c9de2a82686e3b1a6159bc9c49a2bc3ffb16c0ecbe6dab890c9cd64939f
+  - files: [ground_pound.lua]
+    sha256:
+      - aee10157566a36696a75225fc37904abac62f327f093a44f44531a89c9f45d80
+  - files: [implosion.lua]
+    sha256:
+      - 2478f31fc9d6ce88f4a8d2e6beed81966fdbbe551e74b1f2cdb0eebe4d99c4ff
+      # 10.9.14 scanned every entity in the world each tick of its pull.
+      - 1597e3fe4709215e4bc52c7fd016ce88ea2def379a398b3e6d194a32de029cf6
+  - files: [meteor_shower.lua]
+    sha256:
+      - 972782bfa57b1f0ad664efae069a4be15d323408a598effbb62013974c8c8170
+  - files: [moonwalk.lua]
+    sha256:
+      - 64caae198af6f707225416c4d24c03d49060a9baca4a568cbc0350c148e3f7ab
+  - files: [photon_ray.lua]
+    sha256:
+      - 74f0d9fd8367af4ebf06cfd6b42a8687fa7d2ead1851863efb5502c41cb0030b
+  # 10.9.14 scanned every entity in the world for its damage.
+  - files: [skeleton_pillar.lua]
+    sha256:
+      - 21f58e2c78a03c53df0113e8af845165339901142687f5268fbf1d3107af35e0
+  - files: [skeleton_tracking_arrow.lua]
+    sha256:
+      - 1e900edb9d2ef2a0db325d3cfd17a40ca8a3db0a6323e4140f49d962939e570d
+  - files: [summon_embers.lua]
+    sha256:
+      - 9049d58d55d23c6bb5eb0196168c99efc446a82cc3fafd9aba01e805be31e006
+  - files: [taze.lua]
+    sha256:
+      - 96c354a1c43d1288941ce9d8dfe0bc70025ebc1170ca0198e2424d5eea030430
+  - files: [thunderstorm.lua]
+    sha256:
+      - c373eae913d0f69d3678c76735dbf21f45315d847db045a145a9975835b30fec
+  - files: [zombie_bloat.lua]
+    sha256:
+      - 425bcbba6f4be40b4f22ae5110fa1c1d9ad2a30d45c605de2c38b68c779bf8b4
+      - 7f791d73d2bb704f3bbcb01059b9afca045133318ae2d4fa15d0f7bcfadee9ec
+  - files: [zombie_parents.lua]
+    sha256:
+      - ea04d6f890203bc21f641a9a7a1cc91f73b172833a6184fdd03d4423efa48e2e
+
+# EliteMobs 10.9.14 wrote these six on-hit durations as tick counts, but onHitDuration
+# is read in seconds, so a hit applied the effect for 10 minutes to 5 hours. Archive a file
+# that still holds its 10.9.14 duration; the regenerated file has the seconds value.
+# A file whose duration was changed stays in place.
+potionEffects:
+  - files: [infested.yml, oozing.yml, weaving.yml, wind_charged.yml]
+    key: onHitDuration
+    value: 3600
+  - files: [raid_omen.yml]
+    key: onHitDuration
+    value: 600
+  - files: [trial_omen.yml]
+    key: onHitDuration
+    value: 18000
+
+# check_tier.yml and check_tier_others.yml are no longer generated and nothing reads
+# them. Archive a copy that still holds one of its 10.9.14 messages.
+commands:
+  - files: [check_tier.yml]
+    key: message1
+    value: '&7[EM] Your combat tier is $tier'
+  - files: [check_tier.yml]
+    key: message2
+    value: '&7[EM] Your guild tier bonus is $tier'
+  - files: [check_tier.yml]
+    key: message3
+    value: '&7[EM] &aYour total threat tier is $tier'
+  - files: [check_tier_others.yml]
+    key: message1
+    value: '&7[EM] $player''s combat tier is $tier'
+  - files: [check_tier_others.yml]
+    key: message2
+    value: '&7[EM] $player''s guild tier bonus is $tier'
+  - files: [check_tier_others.yml]
+    key: message3
+    value: '&7[EM] &a$player''s total threat tier is $tier'
+
+# The damage test dummy left the plugin with the combat diagnostic and is no longer
+# generated, but a copy on disk still loads as a custom boss. Archive it while it
+# keeps its 10.9.14 name; a renamed copy stays.
+custombosses:
+  - files: [damage_test_dummy.yml]
+    key: name
+    value: '&8[&6Lv.50 &7Damage Test Dummy&8]'
+
+# Custom spawns no longer read bypassWorldGuard. EliteMobs 7.3.4 wrote
+# bypassWorldGuard: false into these premade spawns; remove it while it is still
+# false. A spawn set to true keeps the key.
+customspawns:
+  - files: [normal_surface_spawn.yml, dead_moon_spawn.yml, full_moon_spawn.yml, treasure_goblin_spawn.yml, zombie_king_spawn.yml]
+    removeKey: bypassWorldGuard
+    shippedValues: [false]
+
+# Treasure chests no longer read effects, which never did anything. The test
+# chest shipped effects: [BARRIER]; remove it while it is unchanged.
+customtreasurechests:
+  - files: [test_custom_treasure_config.yml]
+    removeKey: effects
+    shippedValues: [[BARRIER]]
+
+# The old default named /em skill test cancel, which never existed. Replace it in
+# place while it is unedited; the rest of command_messages.yml stays.
+command_messages.yml:
+  - files: [command_messages.yml]
+    replaceKey: skillTestAlreadyRunningMessage
+    shippedValues: ['&cA test is already running! Use &e/em skill test cancel &cto stop it.']
+    newValue: '&cA test is already running! Wait for it to finish or cancel it first.'
+
+# Changelog reminders can be muted independently of update alerts. Replace only
+# the old stock messages so servers keep their translations and custom wording.
+Changelogs.yml:
+  - files: [changelogs.yml]
+    replaceKey: pendingNotice
+    shippedValues: ['$prefix<g:#B8860B:#F0C040>New update notes are waiting.</g> ']
+    newValue: '$prefix<g:#B8860B:#F0C040>New changelogs are available.</g> '
+  - files: [changelogs.yml]
+    replaceKey: dialogTitle
+    shippedValues: ['<g:#8B0000:#CC4400:#DAA520>Update Notes</g> &f— $plugin']
+    newValue: '<g:#8B0000:#CC4400:#DAA520>Changelogs</g> &f— $plugin'
+  - files: [changelogs.yml]
+    replaceKey: dismissButton
+    shippedValues: ['<g:#2E7D4F:#69C56F>Dismiss These Updates</g>']
+    newValue: '<g:#2E7D4F:#69C56F>Mark as read</g>'
+  - files: [changelogs.yml]
+    replaceKey: disableButton
+    shippedValues: ['<g:#7A1F2B:#C2414A>Never Show Changelogs</g>']
+    newValue: '<g:#7A1F2B:#C2414A>Mute this plugin''s changelogs</g>'
+  - files: [changelogs.yml]
+    replaceKey: disableTooltip
+    shippedValues: ['&7Permanently hide update-note reminders for this plugin']
+    newValue: '&7Permanently hide changelog reminders for this plugin'
+  - files: [changelogs.yml]
+    replaceKey: chatHeader
+    shippedValues: ['&8&m---------------- <g:#8B0000:#CC4400:#DAA520>Update Notes</g> &f$plugin &8&m----------------']
+    newValue: '&8&m---------------- <g:#8B0000:#CC4400:#DAA520>Changelogs</g> &f$plugin &8&m----------------'
+  - files: [changelogs.yml]
+    replaceKey: chatInstructions
+    shippedValues: ['&7Use &f/$command dismiss &7to dismiss these notes, or &f/$command disable &7to permanently hide reminders.']
+    newValue: '&7Use &f/$command dismiss &7to mark these changelogs as read, or &f/$command disable &7to permanently mute this plugin''s changelogs.'
+  - files: [changelogs.yml]
+    replaceKey: dismissedPage
+    shippedValues: ['$prefix&7These update notes were dismissed. Older notes remain. ']
+    newValue: '$prefix&7Changelogs marked as read. Older changelogs remain. '
+  - files: [changelogs.yml]
+    replaceKey: viewNextHover
+    shippedValues: ['&7Open the next page of unread update notes']
+    newValue: '&7Open the next page of unread changelogs'
+  - files: [changelogs.yml]
+    replaceKey: dismissedAll
+    shippedValues: ['$prefix&7The currently available update notes were dismissed.']
+    newValue: '$prefix&7All changelogs marked as read.'
+
+# Class loot from bosses dropped every time and from minibosses a quarter of the time,
+# about twice what the DLC's own boss gear tables give. Replace each chance in place while
+# it is unedited; an edited chance and the rest of ClassLootSettings.yml stay.
+ClassLootSettings.yml:
+  - files: [classlootsettings.yml]
+    replaceKey: dropChance.BOSS
+    shippedValues: [1.0]
+    newValue: 0.5
+  - files: [classlootsettings.yml]
+    replaceKey: dropChance.MINIBOSS
+    shippedValues: [0.25]
+    newValue: 0.3

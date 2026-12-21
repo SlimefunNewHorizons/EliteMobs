@@ -4,61 +4,40 @@ import com.magmaguy.elitemobs.EliteMobs;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.utils.EliteItemManager;
 import com.magmaguy.elitemobs.combatsystem.*;
-import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.dungeons.EliteMobsWorld;
-import com.magmaguy.elitemobs.entitytracker.CustomProjectileData;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
+import com.magmaguy.elitemobs.advancedcombat.abilities.ClassAbilityProjectileCarrier;
 import com.magmaguy.elitemobs.items.ItemTagger;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
 import com.magmaguy.elitemobs.skills.SkillXPCalculator;
-import com.magmaguy.elitemobs.skills.bonuses.PlayerSkillSelection;
-import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
-import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
-import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
-import com.magmaguy.elitemobs.skills.bonuses.interfaces.CooldownSkill;
-import com.magmaguy.elitemobs.skills.bonuses.interfaces.ProcSkill;
-import com.magmaguy.elitemobs.skills.bonuses.interfaces.StackingSkill;
-import com.magmaguy.elitemobs.skills.bonuses.interfaces.TargetDebuffBonus;
-import com.magmaguy.elitemobs.skills.bonuses.skills.bows.HuntersMarkSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.bows.RangersFocusSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.bows.WindRunnerSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.crossbows.HeavyBoltsSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.crossbows.QuickReloadSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.hoes.DeathMarkSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.maces.AvatarOfJudgmentSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.maces.JudgmentSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.maces.StunningForceSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.swords.ExposeWeaknessSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.swords.RiposteSkill;
-import com.magmaguy.elitemobs.skills.bonuses.skills.tridents.PoseidonsFavorSkill;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardCompatibility;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardFlagChecker;
 import com.magmaguy.elitemobs.utils.DebugMessage;
 import com.magmaguy.elitemobs.utils.EntityFinder;
 import com.magmaguy.elitemobs.utils.EventCaller;
 import com.magmaguy.magmacore.util.Round;
-import lombok.Getter;
-import lombok.Setter;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.Sound;
+import org.bukkit.Tag;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.damage.DamageSource;
 import org.bukkit.damage.DamageType;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
-import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.inventory.ItemStack;
 
@@ -85,17 +64,58 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         LivingEntity target = eliteEntity.getLivingEntity();
         if (target == null || !target.isValid()) return;
 
-        EntityDamageByEntityEvent syntheticEvent = new EntityDamageByEntityEvent(
+        applySyntheticHit(eliteEntity, target, new EntityDamageByEntityEvent(
                 projectile,
                 target,
                 EntityDamageEvent.DamageCause.PROJECTILE,
                 DamageSource.builder(DamageType.MOB_ATTACK).build(),
-                rawDamage);
+                rawDamage));
+    }
+
+    /** The one Thorns event EliteMobs lets through; every other Thorns event on an elite is vanilla's and is cancelled. */
+    private static EntityDamageByEntityEvent pendingThornsHit = null;
+
+    /**
+     * Hits the elite back with the player's Thorns. {@link EliteThorns} decides when this happens.
+     * <p>
+     * The damage goes straight to the elite's health, like a modeled projectile hit, so the elite's damage
+     * cooldown cannot swallow it. The event still runs through {@link #onEliteMobAttacked}, which computes the
+     * Thorns formula, credits the player and applies boss modifiers.
+     */
+    public static void applyThornsHit(Player player, EliteEntity eliteEntity) {
+        if (player == null || eliteEntity == null) return;
+        LivingEntity target = eliteEntity.getLivingEntity();
+        if (target == null || !target.isValid()) return;
+
+        EntityDamageByEntityEvent thornsEvent = new EntityDamageByEntityEvent(
+                player,
+                target,
+                EntityDamageEvent.DamageCause.THORNS,
+                DamageSource.builder(DamageType.THORNS).withCausingEntity(player).withDirectEntity(player).build(),
+                0D);
+        EntityDamageByEntityEvent previous = pendingThornsHit;
+        pendingThornsHit = thornsEvent;
+        double appliedDamage;
+        try {
+            appliedDamage = applySyntheticHit(eliteEntity, target, thornsEvent);
+        } finally {
+            pendingThornsHit = previous;
+        }
+        if (appliedDamage <= 0D) return;
+        target.getWorld().playSound(target.getLocation(), Sound.ENCHANT_THORNS_HIT, 1F, 1F);
+        if (!target.isDead()) target.playHurtAnimation(0F);
+    }
+
+    /**
+     * Fires a damage event EliteMobs built itself, lets EliteMobs and other listeners modify it, then applies
+     * the final damage to the elite's health. Returns the damage applied, or 0 if nothing landed.
+     */
+    private static double applySyntheticHit(EliteEntity eliteEntity, LivingEntity target, EntityDamageByEntityEvent syntheticEvent) {
         new EventCaller(syntheticEvent);
-        if (syntheticEvent.isCancelled()) return;
+        if (syntheticEvent.isCancelled()) return 0D;
 
         double finalDamage = Math.max(0D, syntheticEvent.getDamage());
-        if (finalDamage <= 0D || !eliteEntity.isValid() || target.isDead()) return;
+        if (finalDamage <= 0D || !eliteEntity.isValid() || target.isDead()) return 0D;
 
         double newHealth = target.getHealth() - finalDamage;
         target.setLastDamageCause(syntheticEvent);
@@ -105,46 +125,32 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         } else {
             eliteEntity.setHealth(newHealth);
         }
+        return finalDamage;
     }
 
-    /**
-     * Gets the total elite thorns enchantment level across all armor pieces.
-     * Only counts levels above vanilla max (elite-only portion).
-     */
-    private static int getEliteThornsLevel(Player player) {
-        if (!ItemSettingsConfig.isUseEliteEnchantments()) return 0;
+    /** Thorns levels summed across the four armor pieces; every level counts, like Sharpness. */
+    private static int getThornsLevel(Player player) {
         ElitePlayerInventory elitePlayerInventory = ElitePlayerInventory.getPlayer(player);
-        int thornsLevel = 0;
-        if (elitePlayerInventory.helmet.thornsLevel > Enchantment.THORNS.getMaxLevel())
-            thornsLevel += elitePlayerInventory.helmet.thornsLevel - Enchantment.THORNS.getMaxLevel();
-        if (elitePlayerInventory.chestplate.thornsLevel > Enchantment.THORNS.getMaxLevel())
-            thornsLevel += elitePlayerInventory.chestplate.thornsLevel - Enchantment.THORNS.getMaxLevel();
-        if (elitePlayerInventory.leggings.thornsLevel > Enchantment.THORNS.getMaxLevel())
-            thornsLevel += elitePlayerInventory.leggings.thornsLevel - Enchantment.THORNS.getMaxLevel();
-        if (elitePlayerInventory.boots.thornsLevel > Enchantment.THORNS.getMaxLevel())
-            thornsLevel += elitePlayerInventory.boots.thornsLevel - Enchantment.THORNS.getMaxLevel();
-        return thornsLevel;
+        return elitePlayerInventory == null ? 0 : EliteThorns.totalLevel(elitePlayerInventory.getArmorThornsLevels(false));
     }
 
     /**
-     * Gets the secondary enchantment multiplier (Smite/Bane of Arthropods).
-     * Returns a multiplier (e.g. 1.05 for 5% bonus) rather than flat damage.
+     * Gets the Smite / Bane of Arthropods multiplier against the mobs Minecraft marks as sensitive to them.
+     * Every level counts, summed across all six equipped slots, at the same rate as Sharpness and Power,
+     * so class loot that rolls Smite on armor works the same way its Sharpness does.
+     * <p>
+     * Reads cached slot data: the caller must refresh the inventory first, as the Sharpness/Power step does.
      */
-    private static double getSecondaryEnchantmentMultiplier(Player player, LivingEntity livingEntity) {
-        if (ItemSettingsConfig.isUseEliteEnchantments()) return 1.0;
-        if (livingEntity instanceof Spider || livingEntity instanceof Silverfish) {
-            int level = ElitePlayerInventory.playerInventories.get(player.getUniqueId()).mainhand.getDamageArthropodsLevel(player.getInventory().getItemInMainHand(), false);
-            level -= Enchantment.BANE_OF_ARTHROPODS.getMaxLevel();
-            if (level < 1) return 1.0;
-            return 1.0 + level * 0.025; // 2.5% per level
-        }
-        if (livingEntity instanceof Zombie || livingEntity instanceof Skeleton || livingEntity instanceof Wither || livingEntity instanceof SkeletonHorse || livingEntity instanceof ZombieHorse || livingEntity.getType().equals(EntityType.ZOMBIFIED_PIGLIN)) {
-            int level = ElitePlayerInventory.playerInventories.get(player.getUniqueId()).mainhand.getDamageUndeadLevel(player.getInventory().getItemInMainHand(), false);
-            level -= Enchantment.SMITE.getMaxLevel();
-            if (level < 1) return 1.0;
-            return 1.0 + level * 0.025; // 2.5% per level
-        }
-        return 1.0;
+    private static double getSecondaryEnchantmentMultiplier(ElitePlayerInventory inventory, LivingEntity livingEntity) {
+        if (inventory == null) return 1.0;
+        EntityType entityType = livingEntity.getType();
+        int level = 0;
+        if (Tag.ENTITY_TYPES_SENSITIVE_TO_SMITE.isTagged(entityType))
+            level += inventory.getSmiteLevel(false);
+        if (Tag.ENTITY_TYPES_SENSITIVE_TO_BANE_OF_ARTHROPODS.isTagged(entityType))
+            level += inventory.getBaneOfArthropodsLevel(false);
+        if (level < 1) return 1.0;
+        return 1.0 + level * EliteItemManager.DAMAGE_ENCHANTMENT_PERCENT_PER_LEVEL;
     }
 
     /**
@@ -175,9 +181,18 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         return ((CustomBossEntity) eliteEntity).getDamageModifier(itemStackType);
     }
 
-    private static boolean isCriticalHit(Player player) {
-        double criticalStrike = ElitePlayerInventory.playerInventories.get(player.getUniqueId()).getCritChance(false);
+    /** Existing critical owner: resolve once at launch for delayed attacks, at acceptance for melee. */
+    public static boolean captureCriticalHit(Player player) {
+        ElitePlayerInventory inventory = ElitePlayerInventory.getPlayer(player);
+        double criticalStrike = inventory == null ? 0 : inventory.getCritChance(true);
         return ThreadLocalRandom.current().nextDouble() < criticalStrike;
+    }
+
+    private static boolean isCriticalHit(Player player, EntityDamageByEntityEvent event) {
+        var captured = CombatDamageContext.currentPlayerToEliteSource().orElse(null);
+        if (captured != null && captured.criticalHit() != null) return captured.criticalHit();
+        if (event.getDamager() instanceof Projectile projectile) return ItemTagger.getArrowCritical(projectile);
+        return captureCriticalHit(player);
     }
 
     /**
@@ -216,8 +231,8 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
      *       for sweep secondary targets, 1.0 for primary — handles sword sweep</li>
      *   <li><b>Equipment enchantment multiplier</b> = 1.0 + Sharpness / Power levels × 0.025
      *       summed from all equipped slots, preserving legacy global-slot behavior</li>
-     *   <li><b>Enchantment multiplier</b> = 1.0 + eliteEnchantLevel × 0.025
-     *       — Smite / Bane of Arthropods (elite-only levels above vanilla max)</li>
+     *   <li><b>Enchantment multiplier</b> = 1.0 + Smite / Bane of Arthropods levels × 0.025
+     *       summed from all equipped slots, against mobs tagged sensitive to that enchantment</li>
      * </ol>
      * <p>
      * Expected outcomes at matched combat (weaponSkillLv == mobLv, weaponItemLv == mobLv):
@@ -241,7 +256,8 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
      */
     private static double playerToEliteDamageFormula(Player player, EliteEntity eliteEntity, EntityDamageByEntityEvent event) {
         int mobLevel = eliteEntity.getLevel();
-        ItemStack weapon = player.getInventory().getItemInMainHand();
+        // A spear charged from the off-hand hits with that spear, not with the main hand (EliteMobs#245).
+        ItemStack weapon = AttackingWeapon.melee(player);
         boolean isRanged = event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE;
         boolean isSweep = event.getCause() == EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK;
         boolean skillsExcluded = SkillsConfig.isWorldExcludedFromSkills(player);
@@ -265,7 +281,10 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         // ATTACK_SPEED attribute when available, because that is what vanilla uses
         // for actual recharge timing after equipment and skill modifiers.
         double attackSpeed = isRangedWeaponMelee ? 4.0 : EliteItemManager.getAttackSpeed(weapon);
-        double cooldownAttackSpeed = getCooldownAttackSpeed(player, attackSpeed, isRangedWeaponMelee);
+        // The ATTACK_SPEED attribute carries the main-hand item's modifiers, so it only describes main-hand hits.
+        double cooldownAttackSpeed = AttackingWeapon.isMainHand(player)
+                ? getCooldownAttackSpeed(player, attackSpeed, isRangedWeaponMelee)
+                : attackSpeed;
         double attackSpeedFactor = 1.0;
         if (!isRanged) {
             attackSpeedFactor = WeaponOffenseCalculator.getAttackSpeedFactor(weapon, attackSpeed);
@@ -284,12 +303,12 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
             } else {
                 // Arrow/bolt: read weapon level from PDC (stored at launch time)
                 double storedLevel = ItemTagger.getArrowWeaponLevel(projectile);
-                weaponLevel = storedLevel >= 0 ? storedLevel : WeaponOffenseCalculator.getEffectiveWeaponLevel(weapon);
+                weaponLevel = storedLevel >= 0 ? storedLevel : 0;
             }
             // Skill level: read from PDC (stored at launch time)
             Projectile proj = (Projectile) event.getDamager();
             int storedSkillLevel = ItemTagger.getArrowSkillLevel(proj);
-            weaponSkillLevel = storedSkillLevel >= 0 ? storedSkillLevel : getPlayerWeaponSkillLevel(player);
+            weaponSkillLevel = storedSkillLevel >= 0 ? storedSkillLevel : 1;
         } else if (isRangedWeaponMelee) {
             // Ranged weapons used in melee = unarmed (level 0, skill level 1)
             weaponLevel = 0;
@@ -357,10 +376,10 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
                 : 0D;
         double equipmentEnchantmentMultiplier = 1.0 + equipmentEnchantmentBonus;
 
-        // 9. Secondary enchantment multiplier (Smite/Bane)
+        // 9. Smite/Bane multiplier from all equipped slots (step 8 refreshed the slot cache).
         LivingEntity target = eliteEntity.getLivingEntity();
         double enchantmentMultiplier = (target != null) ?
-                getSecondaryEnchantmentMultiplier(player, target) : 1.0;
+                getSecondaryEnchantmentMultiplier(elitePlayerInventory, target) : 1.0;
 
         // 10. Skill-spawned arrow damage multiplier (Multishot, Arrow Rain, etc.)
         // Skills that spawn extra arrows store a damage multiplier in the arrow's PDC
@@ -401,25 +420,24 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
             breakdown.setSweepAttack(isSweep);
         }
 
-        // Debug logging
-        DebugMessage.log(player, "[Formula] Base=" + String.format("%.1f", baseDamage) +
-                " Speed=" + String.format("%.2f", attackSpeedFactor) +
-                " Skill=" + String.format("%.3f", skillAdjustment) +
-                " (Lv" + weaponSkillLevel + " vs " + mobLevel + ")" +
-                " Wpn=" + String.format("%.2f", weaponAdjustment) +
-                " (Lv" + (int) weaponLevel + ")" +
-                " CD=" + String.format("%.2f", cooldownOrVelocity) +
-                (ticksSinceLastHit != PlayerAttackCooldownTracker.NO_PREVIOUS_HIT
-                        ? " Δticks=" + ticksSinceLastHit
-                        : "") +
-                (potionMultiplier != 1.0 ? " Pot=" + String.format("%.2f", potionMultiplier) : "") +
-                (isSweep ? " Sweep=" + String.format("%.2f", sweepMultiplier) : "") +
-                (equipmentEnchantmentMultiplier != 1.0 ? " EquipEnchant=" + String.format("%.2f", equipmentEnchantmentMultiplier) + "x" : "") +
-                (arrowDamageMultiplier != 1.0 ? " ArrowMult=" + String.format("%.2f", arrowDamageMultiplier) : "") +
-                " = " + String.format("%.1f", formulaDamage));
-
-        // Per-player diagnostic breakdown (toggle with /em debug)
+        // Construct diagnostic messages only for players who enabled them.
         if (DebugMessage.isDebugEnabled(player)) {
+            DebugMessage.log(player, "[Formula] Base=" + String.format("%.1f", baseDamage) +
+                    " Speed=" + String.format("%.2f", attackSpeedFactor) +
+                    " Skill=" + String.format("%.3f", skillAdjustment) +
+                    " (Lv" + weaponSkillLevel + " vs " + mobLevel + ")" +
+                    " Wpn=" + String.format("%.2f", weaponAdjustment) +
+                    " (Lv" + (int) weaponLevel + ")" +
+                    " CD=" + String.format("%.2f", cooldownOrVelocity) +
+                    (ticksSinceLastHit != PlayerAttackCooldownTracker.NO_PREVIOUS_HIT
+                            ? " Δticks=" + ticksSinceLastHit
+                            : "") +
+                    (potionMultiplier != 1.0 ? " Pot=" + String.format("%.2f", potionMultiplier) : "") +
+                    (isSweep ? " Sweep=" + String.format("%.2f", sweepMultiplier) : "") +
+                    (equipmentEnchantmentMultiplier != 1.0 ? " EquipEnchant=" + String.format("%.2f", equipmentEnchantmentMultiplier) + "x" : "") +
+                    (arrowDamageMultiplier != 1.0 ? " ArrowMult=" + String.format("%.2f", arrowDamageMultiplier) : "") +
+                    " = " + String.format("%.1f", formulaDamage));
+
             DebugMessage.send(player, "§e── Formula (playerToEliteDamageFormula) ──");
             DebugMessage.send(player, "§7Inputs: weaponSkillLv=§f" + weaponSkillLevel
                     + " §7weaponLv=§f" + ((int) weaponLevel)
@@ -464,7 +482,7 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
                     + "% damage)");
             DebugMessage.send(player, "§7× Enchantment multiplier = §f"
                     + String.format("%.3f", enchantmentMultiplier)
-                    + " §8(Smite/Bane elite-only levels above vanilla max)");
+                    + " §8(Smite/Bane levels from all equipped slots vs sensitive mobs; 2.5% each)");
             DebugMessage.send(player, "§7× Arrow damage multiplier = §f"
                     + String.format("%.3f", arrowDamageMultiplier)
                     + " §8(set by Multishot/Arrow Rain skills on extra arrows; 1.0 for normal shots)");
@@ -484,17 +502,20 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
     private static double scaledPlayerToEliteDamage(Player player, EliteEntity eliteEntity, EntityDamageByEntityEvent event) {
         // 1. Get the player's weapon skill level (the "simulated" mob level)
         // Ranged weapons used in melee = unarmed, so simulated level is 1
-        boolean isRangedMelee = event.getCause() != EntityDamageEvent.DamageCause.PROJECTILE;
-        if (isRangedMelee) {
-            ItemStack mainHand = player.getInventory().getItemInMainHand();
-            if (mainHand != null) {
-                Material type = mainHand.getType();
+        boolean projectileAttack = event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE;
+        boolean isRangedMelee = !projectileAttack;
+        if (!projectileAttack) {
+            ItemStack weapon = AttackingWeapon.melee(player);
+            if (weapon != null) {
+                Material type = weapon.getType();
                 isRangedMelee = type == Material.BOW || type == Material.CROSSBOW;
             } else {
                 isRangedMelee = false;
             }
         }
-        int simulatedMobLevel = isRangedMelee ? 1 : getPlayerWeaponSkillLevel(player);
+        int simulatedMobLevel = projectileAttack
+                ? 1
+                : isRangedMelee ? 1 : getPlayerWeaponSkillLevel(player);
         if (simulatedMobLevel <= 0) simulatedMobLevel = 1;
 
         // For ranged attacks, read skill level from projectile PDC (stored at launch time)
@@ -551,58 +572,89 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
     /**
      * Calculates thorns damage using the formula approach.
      * <p>
-     * Thorns damage is a percentage of base damage per elite thorns level
-     * (only levels above vanilla max count). This replaces the old flat
-     * {@code level * 2.5D} approach, which didn't scale with mob level.
+     * Thorns damage is a percentage of base damage per Thorns level, at the same 2.5% per level as
+     * Sharpness. Every level counts, summed across the four armor pieces, and it applies once per proc.
      * <p>
-     * Formula: {@code baseDamage × thornsLevel × THORNS_PERCENT_PER_LEVEL}
+     * Formula: {@code baseDamage × thornsLevel × DAMAGE_ENCHANTMENT_PERCENT_PER_LEVEL}
      * <p>
-     * At level 3 elite thorns: {@code baseDamage × 3 × 0.02 = 6%} of base damage.
+     * Thorns III on all four pieces: {@code baseDamage × 12 × 0.025 = 30%} of base damage;
+     * Thorns X on all four: 100%.
      *
      * @param player      The player whose armor thorns are being evaluated
      * @param eliteEntity The elite mob taking thorns damage
-     * @return The thorns damage amount, or 0 if no elite thorns
+     * @return The thorns damage amount, or 0 without Thorns
      */
     private static double calculateThornsDamage(Player player, EliteEntity eliteEntity) {
-        int thornsLevel = getEliteThornsLevel(player);
+        int thornsLevel = getThornsLevel(player);
         if (thornsLevel <= 0) return 0;
 
         double baseDamage = NaturalEliteCombatTweak.getTweakedBaseDamageToElite(eliteEntity, eliteEntity.getLevel());
-        return baseDamage * thornsLevel * WeaponOffenseCalculator.THORNS_PERCENT_PER_LEVEL;
+        return baseDamage * thornsLevel * EliteItemManager.DAMAGE_ENCHANTMENT_PERCENT_PER_LEVEL;
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerShootBow(EntityShootBowEvent event) {
+        if (!(event.getEntity() instanceof Player player)) return;
+        if (!(event.getProjectile() instanceof Projectile projectile)) return;
+        snapshotProjectileCombatData(player, projectile, event.getBow());
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onPlayerShootArrow(ProjectileLaunchEvent event) {
+        if (ClassAbilityProjectileCarrier.isCarrier(event.getEntity())) return;
         if (!(event.getEntity().getShooter() instanceof Player player)) return;
-        EliteItemManager.tagArrow(event.getEntity());
-
-        // Store combat data at launch time for accurate ranged damage calculation.
-        // Without this, switching weapons between firing and impact would use the
-        // wrong weapon level, skill type, and skill level.
         Projectile projectile = event.getEntity();
-        ItemStack weapon;
-        if (projectile instanceof Trident trident) {
-            weapon = trident.getItem();
-        } else {
-            weapon = player.getInventory().getItemInMainHand();
-        }
-
-        double weaponLevel = WeaponOffenseCalculator.getEffectiveWeaponLevel(weapon);
-        ItemTagger.setArrowWeaponLevel(projectile, weaponLevel);
-
-        // Capture the launch-time velocity magnitude. Arrows decelerate from gravity
-        // and drag in flight; reading projectile.getVelocity() at impact gives values
-        // well below 3.0 even for full-draw shots, which underflows the ranged damage
-        // multiplier and was the source of "bows do very little damage" reports.
         ItemTagger.setArrowLaunchVelocity(projectile, projectile.getVelocity().length());
 
-        SkillType skillType = getWeaponSkillType(player);
+        // Vanilla bows and crossbows are snapshotted by EntityShootBowEvent, which exposes the
+        // exact item even when it was fired from the off hand. Tridents do not use that event.
+        // For plugin-spawned projectiles, use a held ranged weapon only when the hand is
+        // unambiguous; guessing would award the wrong skill after a delayed hit.
+        if (ItemTagger.getArrowWeaponLevel(projectile) >= 0) return;
+        if (projectile instanceof Trident trident) {
+            snapshotProjectileCombatData(player, projectile, trident.getItem());
+            return;
+        }
+        ItemStack heldRangedWeapon = unambiguousHeldRangedWeapon(player);
+        if (heldRangedWeapon != null)
+            snapshotProjectileCombatData(player, projectile, heldRangedWeapon);
+    }
+
+    private static void snapshotProjectileCombatData(
+            Player player,
+            Projectile projectile,
+            ItemStack weapon) {
+        EliteItemManager.tagArrow(projectile, weapon);
+        ItemTagger.setArrowWeaponMaterial(projectile, weapon);
+        double weaponLevel = WeaponOffenseCalculator.getEffectiveWeaponLevel(weapon);
+        ItemTagger.setArrowWeaponLevel(projectile, weaponLevel);
+        if (!ItemTagger.hasArrowEnchantmentCombat(projectile)) {
+            ElitePlayerInventory inventory = ElitePlayerInventory.getPlayer(player);
+            ItemTagger.setArrowEnchantmentCombat(projectile, captureCriticalHit(player),
+                    inventory == null ? 0D : inventory.getLoudStrikesBonusMultiplier(true));
+        }
+
+        SkillType skillType = WeaponIdentityResolver.progressionSkill(weapon);
         if (skillType != null) {
             ItemTagger.setArrowSkillType(projectile, skillType.name());
             long skillXP = SkillsConfig.isWorldExcludedFromSkills(player) ? 0 : PlayerData.getSkillXP(player.getUniqueId(), skillType);
             int skillLevel = SkillsConfig.isWorldExcludedFromSkills(player) ? 1 : Math.max(1, SkillXPCalculator.levelFromTotalXP(skillXP));
             ItemTagger.setArrowSkillLevel(projectile, skillLevel);
         }
+    }
+
+    private static ItemStack unambiguousHeldRangedWeapon(Player player) {
+        ItemStack mainHand = player.getInventory().getItemInMainHand();
+        ItemStack offHand = player.getInventory().getItemInOffHand();
+        boolean mainRanged = isBowOrCrossbow(mainHand);
+        boolean offRanged = isBowOrCrossbow(offHand);
+        if (mainRanged == offRanged) return null;
+        return mainRanged ? mainHand : offHand;
+    }
+
+    private static boolean isBowOrCrossbow(ItemStack item) {
+        SkillType skillType = WeaponIdentityResolver.progressionSkill(item);
+        return skillType == SkillType.BOWS || skillType == SkillType.CROSSBOWS;
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -615,7 +667,10 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
 
     @EventHandler(ignoreCancelled = true)
     public void onEliteMobAttacked(EntityDamageByEntityEvent event) {
-        boolean bypass = CombatDamageContext.consumePlayerToElite().bypass();
+        CombatDamageContext.DamageOverride damageOverride = CombatDamageContext.consumePlayerToElite();
+        boolean bypass = damageOverride.bypass();
+        if (bypass || CombatDamageContext.isPlayerToEliteBypassActive())
+            com.magmaguy.magmacore.enchantments.EnchantmentInputs.markExplicitDamage(MetadataHandler.PLUGIN, event);
 
         if (event.getEntity().getType().equals(EntityType.ENDER_DRAGON) && ((EnderDragon) event.getEntity()).getPhase().equals(EnderDragon.Phase.DYING))
             return;
@@ -667,11 +722,16 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
             // Custom/bypass damage: use raw event damage, no formula
             damage = event.getOriginalDamage(EntityDamageEvent.DamageModifier.BASE);
         } else if (event.getCause().equals(EntityDamageEvent.DamageCause.THORNS)) {
+            // EliteThorns owns Thorns against elites; vanilla's per-piece Thorns events would stack.
+            if (event != pendingThornsHit) {
+                event.setCancelled(true);
+                return;
+            }
             if (eliteEntity.isScaledCombat()) {
                 int simulatedLevel = getPlayerWeaponSkillLevel(player);
                 if (simulatedLevel <= 0) simulatedLevel = 1;
                 double baseDamage = NaturalEliteCombatTweak.getTweakedBaseDamageToElite(eliteEntity, simulatedLevel);
-                double thornsDamage = baseDamage * getEliteThornsLevel(player) * WeaponOffenseCalculator.THORNS_PERCENT_PER_LEVEL;
+                double thornsDamage = baseDamage * getThornsLevel(player) * EliteItemManager.DAMAGE_ENCHANTMENT_PERCENT_PER_LEVEL;
                 double simulatedMobHP = NaturalEliteCombatTweak.getTweakedMobHealthForLevel(
                         eliteEntity, simulatedLevel, eliteEntity.getHealthMultiplier());
                 double actualBossMaxHP = eliteEntity.getMaxHealth();
@@ -702,11 +762,9 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         double damageModifier = 1;
         if (!bypass) {
             if (event.getCause().equals(EntityDamageEvent.DamageCause.PROJECTILE))
-                if (CustomProjectileData.getCustomProjectileDataHashMap().get((Projectile) event.getDamager()) == null)
-                    damageModifier = getCustomDamageModifier(eliteEntity, null);
-                else
-                    damageModifier = getCustomDamageModifier(eliteEntity, CustomProjectileData.getCustomProjectileDataHashMap().get(event.getDamager()).getProjectileShooterMaterial());
-            else damageModifier = getCustomDamageModifier(eliteEntity, player.getInventory().getItemInMainHand().getType());
+                damageModifier = getCustomDamageModifier(eliteEntity,
+                        event.getDamager() instanceof Projectile projectile ? ItemTagger.getArrowWeaponMaterial(projectile) : null);
+            else damageModifier = getCustomDamageModifier(eliteEntity, AttackingWeapon.melee(player).getType());
         }
 
         // Config combat multiplier
@@ -732,9 +790,16 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         double damageAfterConfigMultipliers = damage;
 
         // Critical hit
+        boolean guaranteedClassCritical = !CombatDamageContext.isDamageTransferActive()
+                && CombatDamageContext.currentClassAbilityDamageDomain()
+                .map(domain -> domain.strikeQuality()
+                        == CombatDamageContext.ClassAbilityStrikeQuality.GUARANTEED_CRITICAL)
+                .orElse(false);
         boolean criticalHit = false;
-        if (validPlayer && !bypass) {
-            criticalHit = isCriticalHit(player);
+        boolean capturedWeaponCritical = !CombatDamageContext.isDamageTransferActive()
+                && CombatDamageContext.currentPlayerToEliteSource().map(source -> source.criticalHit() != null).orElse(false);
+        if (validPlayer && (!bypass || guaranteedClassCritical || capturedWeaponCritical)) {
+            criticalHit = guaranteedClassCritical || isCriticalHit(player, event);
             if (criticalHit) {
                 damage *= 1.5;
                 if (breakdown != null) {
@@ -743,12 +808,13 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
                 }
             }
 
-            // Debug logging for combat balance tuning
-            DebugMessage.log(player, "[Combat] SkillLv" + getPlayerWeaponSkillLevel(player) +
-                    " vs EliteLv" + eliteEntity.getLevel() +
-                    " | Damage: " + String.format("%.1f", damage) +
-                    " | Elite HP: " + String.format("%.1f", eliteEntity.getHealth()) +
-                    (criticalHit ? " | CRIT" : ""));
+            if (DebugMessage.isDebugEnabled(player)) {
+                DebugMessage.log(player, "[Combat] SkillLv" + getPlayerWeaponSkillLevel(player) +
+                        " vs EliteLv" + eliteEntity.getLevel() +
+                        " | Damage: " + String.format("%.1f", damage) +
+                        " | Elite HP: " + String.format("%.1f", eliteEntity.getHealth()) +
+                        (criticalHit ? " | CRIT" : ""));
+            }
         }
         double damageAfterCrit = damage;
 
@@ -809,28 +875,25 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         }
 
         EliteMobDamagedByPlayerEvent eliteMobDamagedByPlayerEvent = new EliteMobDamagedByPlayerEvent(eliteEntity, player, event, damage, criticalHit, bypass, damageModifier);
+        // A staff or wand's primary hit stays custom damage but still runs its weapon skills.
+        eliteMobDamagedByPlayerEvent.setMagicHit(damageOverride.magicHit());
 
         // For ranged attacks, propagate launch-time weapon data so applySkillBonuses()
         // uses the correct skill type and level (not the player's current mainhand).
-        if (event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE) {
+        if (event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE
+                && !ClassAbilityProjectileCarrier.isCarrier((Projectile) event.getDamager())) {
             Projectile projectile = (Projectile) event.getDamager();
-            if (projectile instanceof Trident) {
-                eliteMobDamagedByPlayerEvent.setRangedSkillType(SkillType.TRIDENTS);
-                long tridentXP = PlayerData.getSkillXP(player.getUniqueId(), SkillType.TRIDENTS);
-                eliteMobDamagedByPlayerEvent.setRangedSkillLevel(Math.max(1, SkillXPCalculator.levelFromTotalXP(tridentXP)));
-            } else {
-                String storedType = ItemTagger.getArrowSkillType(projectile);
-                if (storedType != null) {
-                    try {
-                        eliteMobDamagedByPlayerEvent.setRangedSkillType(SkillType.valueOf(storedType));
-                    } catch (IllegalArgumentException ignored) {
-                        // Invalid skill type name in PDC — fall back to mainhand
-                    }
+            String storedType = ItemTagger.getArrowSkillType(projectile);
+            if (storedType != null) {
+                try {
+                    eliteMobDamagedByPlayerEvent.setRangedSkillType(SkillType.valueOf(storedType));
+                } catch (IllegalArgumentException ignored) {
+                    // Unknown launch metadata fails closed; never substitute the impact-time hand.
                 }
-                int storedLevel = ItemTagger.getArrowSkillLevel(projectile);
-                if (storedLevel >= 0) {
-                    eliteMobDamagedByPlayerEvent.setRangedSkillLevel(storedLevel);
-                }
+            }
+            int storedLevel = ItemTagger.getArrowSkillLevel(projectile);
+            if (storedLevel >= 0) {
+                eliteMobDamagedByPlayerEvent.setRangedSkillLevel(storedLevel);
             }
         }
 
@@ -892,7 +955,9 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
 
         if (validPlayer) {
             //Time to deal custom damage!
-            eliteEntity.addDamager(player, damage);
+            eliteEntity.addDamager(player, damage, progressionSkillFor(event, player),
+                    event.getDamager() instanceof Projectile projectile ? Double.valueOf(ItemTagger.getArrowLoudStrikes(projectile))
+                            : CombatDamageContext.currentPlayerToEliteSource().map(CombatDamageContext.PlayerDamageSource::loudStrikesBonus).orElse(null));
         }
 
         //Dragons need special handling due to their custom deaths
@@ -919,6 +984,28 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
 
 
         runAntiexploit(eliteEntity, event, eliteMobDamagedByPlayerEvent);
+    }
+
+    private static SkillType progressionSkillFor(EntityDamageByEntityEvent event, Player player) {
+        java.util.Optional<CombatDamageContext.PlayerDamageSource> source =
+                CombatDamageContext.currentPlayerToEliteSource();
+        if (source.isPresent()) return source.get().progressionSkill();
+        // Class abilities and other programmatic effects are separate progression systems. Only
+        // a source-snapshotted magic weapon is allowed to turn bypass damage into weapon XP.
+        if (CombatDamageContext.isPlayerToEliteBypassActive()) return null;
+        if (event.getDamager() instanceof Trident) return SkillType.TRIDENTS;
+        if (event.getDamager() instanceof Projectile projectile) {
+            String storedType = ItemTagger.getArrowSkillType(projectile);
+            if (storedType != null) {
+                try {
+                    return SkillType.valueOf(storedType);
+                } catch (IllegalArgumentException ignored) {
+                    return null;
+                }
+            }
+            return null;
+        }
+        return WeaponIdentityResolver.progressionSkill(AttackingWeapon.melee(player));
     }
 
     private void runAntiexploit(EliteEntity eliteEntity, EntityDamageByEntityEvent event, EliteMobDamagedByPlayerEvent eliteMobDamagedByPlayerEvent) {

@@ -55,7 +55,7 @@ public class RetaliationSkill extends SkillBonus implements ProcSkill {
 
     @Override
     public void removeBonus(Player player) {
-        // No persistent bonus to remove
+        onDeactivate(player);
     }
 
     @Override
@@ -101,9 +101,8 @@ public class RetaliationSkill extends SkillBonus implements ProcSkill {
 
     @Override
     public double getProcChance(int skillLevel) {
-        if (configFields != null) return configFields.calculateProcChance(skillLevel);
-        // Base 25% chance
-        return 0.25;
+        // 25% plus 0.2% per skill level
+        return scaled(0.25, 0.002, 1.0, skillLevel);
     }
 
     @Override
@@ -151,7 +150,6 @@ public class RetaliationSkill extends SkillBonus implements ProcSkill {
         int skillLevel = getPlayerSkillLevel(player);
         if (ThreadLocalRandom.current().nextDouble() < getProcChance(skillLevel)) {
             onProc(player, new Object[]{attacker, damage});
-            incrementProcCount(player);
         }
     }
 

@@ -4,6 +4,7 @@ import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
+import com.magmaguy.elitemobs.skills.bonuses.SkillTargetMarks;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ProcSkill;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.TargetDebuffBonus;
@@ -27,12 +28,12 @@ import java.util.concurrent.ConcurrentHashMap;
 public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuffBonus {
 
     public static final String SKILL_ID = "hoes_death_mark";
-    private static final double BASE_PROC_CHANCE = 0.17; // 17% chance
+    private static final double BASE_PROC_CHANCE = 0.25; // 25% plus 0.2% per skill level
     private static final long MARK_DURATION = 15000; // 15 seconds
-    private static final double BASE_DAMAGE_BONUS = 0.11; // 11% extra damage
+    private static final double BASE_DAMAGE_BONUS = 0.50; // 50% extra damage plus 1% per skill level
+    private static final double DAMAGE_BONUS_PER_LEVEL = 0.01;
 
-    private static final Map<UUID, UUID> markedTargets = new ConcurrentHashMap<>(); // EntityUUID -> PlayerUUID
-    private static final Map<UUID, Long> markExpiry = new ConcurrentHashMap<>();
+    private static final SkillTargetMarks marks = new SkillTargetMarks();
     private static final Set<UUID> activePlayers = ConcurrentHashMap.newKeySet();
 
     public DeathMarkSkill() {
@@ -43,9 +44,7 @@ public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuf
 
     @Override
     public double getProcChance(int skillLevel) {
-        if (configFields != null) return configFields.calculateProcChance(skillLevel);
-        // Base chance + 0.2% per level, ~27% at level 50
-        return scaled(BASE_PROC_CHANCE, 0.002, 0.40, skillLevel);
+        return scaled(BASE_PROC_CHANCE, 0.002, 1.0, skillLevel);
     }
 
     @Override
@@ -59,8 +58,7 @@ public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuf
         UUID entityUUID = target.getUniqueId();
 
         // Apply mark
-        markedTargets.put(entityUUID, player.getUniqueId());
-        markExpiry.put(entityUUID, System.currentTimeMillis() + MARK_DURATION);
+        marks.mark(player.getUniqueId(), target.getUniqueId(), MARK_DURATION);
 
         // Visual effects
         target.addPotionEffect(new PotionEffect(PotionEffectType.GLOWING, (int)(MARK_DURATION / 50), 0));
@@ -72,34 +70,16 @@ public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuf
      * Checks if a target is marked for death by this player.
      */
     public static boolean isMarkedForDeath(LivingEntity target, Player player) {
-        UUID entityUUID = target.getUniqueId();
-        UUID markerUUID = markedTargets.get(entityUUID);
-
-        if (markerUUID == null) return false;
-
-        // Check if mark has expired
-        Long expiry = markExpiry.get(entityUUID);
-        if (expiry == null || System.currentTimeMillis() > expiry) {
-            markedTargets.remove(entityUUID);
-            markExpiry.remove(entityUUID);
-            return false;
-        }
-
-        return markerUUID.equals(player.getUniqueId());
+        return marks.isMarkedBy(target.getUniqueId(), player.getUniqueId());
     }
 
     /**
-     * Power budget: the trigger rate for a mark is the mark's <em>uptime</em>, not the proc chance.
-     * The old 1.75x number was priced as if only 26.7% of hits landed on a marked target, but a
-     * 15 second mark refreshed by a 27% proc at hoe attack speed (4 swings/sec, ~60 rolls per mark
-     * window) is up on essentially every hit of a sustained fight. Allowing ~5% downtime for target
-     * switching and approach, the honest trigger rate is 0.95, so the level 50 bonus is +21%
-     * (E = 0.95 * 0.21 = 0.20). Hardcoded rather than read from config so every server runs the
-     * same numbers while the rebalance is being validated.
+     * Extra damage against a target this player marked: 50% plus 1% per skill level (+100% at
+     * level 50, +150% at level 100). The 15 second mark is refreshed by a 25% + 0.2%/level proc,
+     * so it is up on almost every hit of a sustained fight.
      */
     public double getMarkDamageBonus(int skillLevel) {
-        if (configFields != null) return configFields.calculateValue(skillLevel);
-        return scaled(BASE_DAMAGE_BONUS, 0.002, skillLevel); // 11% base + 0.2% per level
+        return scaled(BASE_DAMAGE_BONUS, DAMAGE_BONUS_PER_LEVEL, 10.0, skillLevel);
     }
 
     @Override
@@ -130,9 +110,7 @@ public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuf
     @Override
     public void removeBonus(Player player) {
         activePlayers.remove(player.getUniqueId());
-        // Clean up marks created by this player
-        UUID playerUUID = player.getUniqueId();
-        markedTargets.entrySet().removeIf(entry -> entry.getValue().equals(playerUUID));
+        marks.clearSource(player.getUniqueId());
     }
 
     @Override
@@ -178,8 +156,7 @@ public class DeathMarkSkill extends SkillBonus implements ProcSkill, TargetDebuf
 
     @Override
     public void shutdown() {
-        markedTargets.clear();
-        markExpiry.clear();
+        marks.clear();
         activePlayers.clear();
     }
 }

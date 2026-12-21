@@ -1,5 +1,7 @@
 package com.magmaguy.elitemobs.config;
 
+import com.magmaguy.magmacore.nightbreak.NightbreakChatStyle;
+
 import com.magmaguy.magmacore.config.ConfigurationFile;
 import lombok.Getter;
 
@@ -29,6 +31,14 @@ public class DungeonsConfig extends ConfigurationFile {
     private static double poisonDamageMultiplier;
     @Getter
     private static double witherDamageMultiplier;
+    @Getter
+    private static boolean keepInventoryInEliteMobsWorlds;
+    @Getter
+    private static boolean enableDungeonFoodRegeneration;
+    @Getter
+    private static int dungeonFoodRegenerationCombatTimeoutSeconds;
+    @Getter
+    private static int dungeonFoodRegenerationIntervalSeconds;
     @Getter
     private static String dynamicDungeonLevelSelectionMenuTitle;
     @Getter
@@ -148,6 +158,14 @@ public class DungeonsConfig extends ConfigurationFile {
     @Getter
     private static String contentPartialLine4;
     @Getter
+    private static String bundledContentPartialLine1;
+    @Getter
+    private static String bundledContentPartialLine2;
+    @Getter
+    private static String bundledContentPartialLine3;
+    @Getter
+    private static String contentToggleInProgressMessage;
+    @Getter
     private static String contentNotDownloadedLine1;
     @Getter
     private static String contentNotDownloadedLine2;
@@ -266,12 +284,6 @@ public class DungeonsConfig extends ConfigurationFile {
     @Getter
     private static String skillStackFormat;
 
-    // Taze messages
-    @Getter
-    private static String tazeShockedTitle;
-    @Getter
-    private static String tazeShockedSubtitle;
-
     // LegionsDisciplineSkill messages
     @Getter
     private static String legionsDisciplineBrokenMessage;
@@ -328,6 +340,7 @@ public class DungeonsConfig extends ConfigurationFile {
 
     @Override
     public void initializeValues() {
+        NightbreakChatStyle.migrateSeparators(fileConfiguration, "contentDownloadSeparator", "skillMigrationSeparator");
 
         dungeonJoinAsPlayerText = ConfigurationEngine.setString(
                 List.of("Sets the text for joining a dungeon as a player! Placeholders:", "$dungeonName - the name of the dungeon"),
@@ -381,6 +394,20 @@ public class DungeonsConfig extends ConfigurationFile {
                 List.of("Sets the damage multiplier for fire damage in dungeons",
                         "This is important for balance as by default the damage is a bit too high for the dungeons as we design them"),
                 fileConfiguration, "poisonDamageMultiplier", 0.5);
+        keepInventoryInEliteMobsWorlds = ConfigurationEngine.setBoolean(
+                List.of("Sets if players keep their inventory and experience when they die in an EliteMobs world.",
+                        "This covers every world installed from EliteMobs content, dungeon instances included,",
+                        "and works like the vanilla keepInventory gamerule there. Other worlds are not affected."),
+                fileConfiguration, "keepInventoryInEliteMobsWorlds", false);
+        enableDungeonFoodRegeneration = ConfigurationEngine.setBoolean(
+                List.of("Whether players regenerate food while out of combat in EliteMobs dungeons."),
+                fileConfiguration, "enableDungeonFoodRegeneration", true);
+        dungeonFoodRegenerationCombatTimeoutSeconds = Math.max(1, ConfigurationEngine.setInt(
+                List.of("Seconds without dealing or receiving enemy damage before a player leaves combat."),
+                fileConfiguration, "dungeonFoodRegenerationCombatTimeoutSeconds", 20));
+        dungeonFoodRegenerationIntervalSeconds = Math.max(1, ConfigurationEngine.setInt(
+                List.of("Seconds between level-I saturation pulses while an eligible player is out of combat."),
+                fileConfiguration, "dungeonFoodRegenerationIntervalSeconds", 5));
         dynamicDungeonLevelSelectionMenuTitle = ConfigurationEngine.setString(
                 List.of("Sets the title for the dynamic dungeon level selection menu"),
                 file, fileConfiguration, "dynamicDungeonLevelSelectionMenuTitle", "&8Select Dungeon Level", true);
@@ -414,10 +441,11 @@ public class DungeonsConfig extends ConfigurationFile {
                 file, fileConfiguration, "dynamicDungeonDifficultySelectionSelectedLevel", "&7Selected Level: &e$level", true);
         dungeonLockoutTitle = ConfigurationEngine.setString(
                 List.of("Title shown on screen during dungeon boss lockout.",
-                        "Leave empty for subtitle only."),
+                        "Leave empty to show only the HUD notification and chat message."),
                 file, fileConfiguration, "dungeonLockoutTitle", "", true);
         dungeonLockoutSubtitle = ConfigurationEngine.setString(
-                List.of("Sets the subtitle shown when a player kills a boss they are locked out from"),
+                List.of("Sets the HUD notification when a player kills a boss they are locked out from.",
+                        "The legacy key name is retained; this text is not shown as an on-screen subtitle."),
                 file, fileConfiguration, "dungeonLockoutSubtitle", "&cLockout!", true);
         dungeonLockoutChatMessage = ConfigurationEngine.setString(
                 List.of("Sets the chat message shown when a player kills a boss they are locked out from",
@@ -572,6 +600,18 @@ public class DungeonsConfig extends ConfigurationFile {
         contentPartialLine4 = ConfigurationEngine.setString(
                 List.of("Sets the fourth line of the tooltip for partially installed content."),
                 file, fileConfiguration, "contentPartialLine4", "Click to download!", true);
+        bundledContentPartialLine1 = ConfigurationEngine.setString(
+                List.of("Sets the first line of the tooltip for partially installed content that ships inside the plugin jar (default items, events)."),
+                file, fileConfiguration, "bundledContentPartialLine1", "Content partially installed!", true);
+        bundledContentPartialLine2 = ConfigurationEngine.setString(
+                List.of("Sets the second line of the tooltip for partially installed content that ships inside the plugin jar."),
+                file, fileConfiguration, "bundledContentPartialLine2", "Some of this plugin-bundled content is disabled.", true);
+        bundledContentPartialLine3 = ConfigurationEngine.setString(
+                List.of("Sets the third line of the tooltip for partially installed content that ships inside the plugin jar."),
+                file, fileConfiguration, "bundledContentPartialLine3", "Click to enable all of it!", true);
+        contentToggleInProgressMessage = ConfigurationEngine.setString(
+                List.of("Message shown when a content install/uninstall is clicked while a previous one is still saving."),
+                file, fileConfiguration, "contentToggleInProgressMessage", "&cStill applying a previous content change! Wait for the reload to finish, then try again.", true);
         contentNotDownloadedLine1 = ConfigurationEngine.setString(
                 List.of("Sets the first line of the tooltip for content that has not been downloaded."),
                 file, fileConfiguration, "contentNotDownloadedLine1", "Content is not downloaded!", true);
@@ -610,19 +650,19 @@ public class DungeonsConfig extends ConfigurationFile {
                 file, fileConfiguration, "contentDownloadLegacyMessage", "&4Download this at &9$link &4!", true);
         contentDownloadSeparator = ConfigurationEngine.setString(
                 List.of("Sets the separator line used in download messages."),
-                file, fileConfiguration, "contentDownloadSeparator", "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>", true);
+                file, fileConfiguration, "contentDownloadSeparator", NightbreakChatStyle.separator(), true);
         contentNightbreakPromptLine1 = ConfigurationEngine.setString(
-                List.of("Sets the first line of the account token prompt."),
+                List.of("Sets the first line of the server link prompt."),
                 file, fileConfiguration, "contentNightbreakPromptLine1", "&eThis content can be downloaded automatically after connecting this server.", true);
         contentNightbreakPromptLine2 = ConfigurationEngine.setString(
-                List.of("Sets the second line of the account token prompt.",
-                        "Followed by a clickable nightbreak.io/account link."),
-                file, fileConfiguration, "contentNightbreakPromptLine2", "<g:#B8860B:#DAA520>Step 1:</g> &7Get your token at: ", true);
+                List.of("Sets the second line of the server link prompt.",
+                        "Followed by a clickable /nightbreaklogin command."),
+                file, fileConfiguration, "contentNightbreakPromptLine2", "<g:#B8860B:#DAA520>Step 1:</g> &7Link this server with ", true);
         contentNightbreakPromptLine3 = ConfigurationEngine.setString(
-                List.of("Sets the third line of the account token prompt."),
-                file, fileConfiguration, "contentNightbreakPromptLine3", "<g:#B8860B:#DAA520>Step 2:</g> &7Run: &e/nightbreaklogin <your-token>", true);
+                List.of("Sets the third line of the server link prompt."),
+                file, fileConfiguration, "contentNightbreakPromptLine3", "<g:#B8860B:#DAA520>Step 2:</g> &7Open the link it prints, approve this server, then click this content again.", true);
         contentNightbreakPromptLine4 = ConfigurationEngine.setString(
-                List.of("Sets the fourth line of the account token prompt.",
+                List.of("Sets the fourth line of the server link prompt.",
                         "Followed by a clickable content link."),
                 file, fileConfiguration, "contentNightbreakPromptLine4", "&8Or download manually at: ", true);
         contentCheckingAccessMessage = ConfigurationEngine.setString(
@@ -640,8 +680,8 @@ public class DungeonsConfig extends ConfigurationFile {
                 file, fileConfiguration, "contentInvalidTokenMessage", "&e[EliteMobs] The saved account token needs to be updated.", true);
         contentInvalidTokenInstructions = ConfigurationEngine.setString(
                 List.of("Sets the follow-up message shown after an invalid account token.",
-                        "Followed by a clickable nightbreak.io/account link."),
-                file, fileConfiguration, "contentInvalidTokenInstructions", "&7Get a new token here, then run &e/nightbreaklogin <token>&7: ", true);
+                        "Followed by a clickable /nightbreaklogin command."),
+                file, fileConfiguration, "contentInvalidTokenInstructions", "&7Link this server again with ", true);
         contentDownloadedReloadMessage = ConfigurationEngine.setString(
                 List.of("Sets the message shown when content has been downloaded and a reload is triggered."),
                 file, fileConfiguration, "contentDownloadedReloadMessage", "&a[EliteMobs] Content downloaded! Reloading EliteMobs...", true);
@@ -668,7 +708,7 @@ public class DungeonsConfig extends ConfigurationFile {
                 file, fileConfiguration, "contentItchLink", "&d\u2022 itch.io: ", true);
         contentLinkAccountMessage = ConfigurationEngine.setString(
                 List.of("Sets the message telling the player how to link their account after purchasing."),
-                file, fileConfiguration, "contentLinkAccountMessage", "&7After purchasing, use &e/nightbreaklogin <token> &7to link your account.", true);
+                file, fileConfiguration, "contentLinkAccountMessage", "&7After purchasing, use &e/nightbreaklogin &7to link your account.", true);
 
         // WorldInstancedDungeonPackage messages
         instancedDungeonInstalledMessage = ConfigurationEngine.setString(
@@ -697,7 +737,7 @@ public class DungeonsConfig extends ConfigurationFile {
         // SkillSystemMigration messages
         skillMigrationSeparator = ConfigurationEngine.setString(
                 List.of("Sets the separator line used in the skill migration notification."),
-                file, fileConfiguration, "skillMigrationSeparator", "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>", true);
+                file, fileConfiguration, "skillMigrationSeparator", NightbreakChatStyle.separator(), true);
         skillMigrationTitle = ConfigurationEngine.setString(
                 List.of("Sets the title of the skill migration notification."),
                 file, fileConfiguration, "skillMigrationTitle", "<g:#7B2FBE:#A855F7>&lSKILL SYSTEM ACTIVATED</g>", true);
@@ -790,15 +830,6 @@ public class DungeonsConfig extends ConfigurationFile {
                         "$current is the placeholder for the current stack count.",
                         "$max is the placeholder for the maximum stack count."),
                 file, fileConfiguration, "skillStackFormat", "&6&l$skillName &7($current/$max stacks)", true);
-
-        // Taze messages
-        tazeShockedTitle = ConfigurationEngine.setString(
-                List.of("Title shown on screen when a player is hit by the Taze power.",
-                        "Leave empty for subtitle only."),
-                file, fileConfiguration, "tazeShockedTitle", "", true);
-        tazeShockedSubtitle = ConfigurationEngine.setString(
-                List.of("Sets the subtitle shown when a player is tazed by an elite mob."),
-                file, fileConfiguration, "tazeShockedSubtitle", "Shocked!", true);
 
         // LegionsDisciplineSkill messages
         legionsDisciplineBrokenMessage = ConfigurationEngine.setString(

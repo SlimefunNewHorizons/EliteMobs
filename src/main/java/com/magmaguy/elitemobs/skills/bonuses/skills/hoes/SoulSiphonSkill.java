@@ -3,12 +3,11 @@ package com.magmaguy.elitemobs.skills.bonuses.skills.hoes;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.EliteMobDeathEvent;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.StackingSkill;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.Particle;
 import org.bukkit.entity.Player;
@@ -41,7 +40,9 @@ public class SoulSiphonSkill extends SkillBonus implements StackingSkill {
      * of the intermittent ramp its per-stack value is priced for.
      */
     private static final long STACK_DECAY_TIME = 12000;
-    private static final double BASE_BONUS_PER_STACK = 0.02; // 2% per stack
+    // Full-stack bonus 3% plus 0.06% per skill level, spread over MAX_STACKS stacks
+    private static final double BASE_FULL_STACK_BONUS = 0.03;
+    private static final double FULL_STACK_BONUS_PER_LEVEL = 0.0006;
 
     private static final Map<UUID, Integer> soulStacks = new ConcurrentHashMap<>();
     private static final Map<UUID, Long> lastKillTime = new ConcurrentHashMap<>();
@@ -112,8 +113,7 @@ public class SoulSiphonSkill extends SkillBonus implements StackingSkill {
 
     @Override
     public double getBonusPerStack(int skillLevel) {
-        if (configFields != null) return configFields.calculateValue(skillLevel) / getMaxStacks();
-        return scaled(BASE_BONUS_PER_STACK, 0.0004, skillLevel); // 2% base + 0.04% per level
+        return scaled(BASE_FULL_STACK_BONUS, FULL_STACK_BONUS_PER_LEVEL, 10.0, skillLevel) / getMaxStacks();
     }
 
     private void checkAndDecayStacks(Player player) {
@@ -139,7 +139,8 @@ public class SoulSiphonSkill extends SkillBonus implements StackingSkill {
                 resetStacks(player);
                 decayTasks.remove(uuid);
                 if (player.isOnline()) {
-                    player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(DungeonsConfig.getSoulSiphonDecayMessage()));
+                    ActionBarCompositor.show(player, ActionBarCompositor.Source.SKILL_FEEDBACK,
+                            DungeonsConfig.getSoulSiphonDecayMessage());
                 }
             }
         };
@@ -257,7 +258,8 @@ public class SoulSiphonSkill extends SkillBonus implements StackingSkill {
             if (killer == null) return;
             // Souls are reaped with a scythe: only hoe kills bank a stack, matching the weapon
             // the bonus can actually be spent with.
-            if (SkillType.fromMaterial(killer.getInventory().getItemInMainHand().getType()) != SkillType.HOES) return;
+            if (com.magmaguy.elitemobs.skills.WeaponIdentityResolver.progressionSkill(
+                    killer.getInventory().getItemInMainHand()) != SkillType.HOES) return;
             onKill(killer);
         }
     }

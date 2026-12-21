@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: DROWNED
+name: "$bossLevel &b&lPoseidon, Senor de los Mares"
+level: dynamic
+healthMultiplier: 5.8
+damageMultiplier: 1.65
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_freeze.yml
+- attack_gravity.lua
+- attack_push.yml

@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ImpalerSkill extends SkillBonus implements CooldownSkill {
 
     public static final String SKILL_ID = "spears_impaler";
-    private static final long BASE_COOLDOWN_SECONDS = 45;
+    private static final double BASE_COOLDOWN_SECONDS = 45; // seconds, 0.5% shorter per skill level, never below half
     private static final int PIN_DURATION_TICKS = 60; // 3 seconds
     private static final double BASE_DAMAGE_MULTIPLIER = 4.0; // 400% damage
 
@@ -45,9 +45,7 @@ public class ImpalerSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public long getCooldownSeconds(int skillLevel) {
-        if (configFields != null && configFields.getCooldownSeconds() > 0)
-            return Math.max(1L, Math.round(configFields.calculateCooldown(skillLevel)));
-        return Math.max(25, BASE_COOLDOWN_SECONDS - (skillLevel / 4));
+        return scaledCooldown(BASE_COOLDOWN_SECONDS, skillLevel);
     }
 
     @Override
@@ -80,37 +78,31 @@ public class ImpalerSkill extends SkillBonus implements CooldownSkill {
         cooldowns.remove(player.getUniqueId());
     }
 
-    /**
-     * Attempts to impale the target.
-     * Returns the damage multiplier if successful, 1.0 otherwise.
-     */
-    public double checkAndApply(Player player, EliteMobDamagedByPlayerEvent event) {
-        if (!isActive(player) || isOnCooldown(player)) return 1.0;
+    private boolean activateIfEligible(Player player, EliteMobDamagedByPlayerEvent event) {
+        if (!isActive(player) || isOnCooldown(player)) return false;
 
         EliteEntity eliteEntity = event.getEliteMobEntity();
-        if (eliteEntity == null || eliteEntity.getLivingEntity() == null) return 1.0;
+        if (eliteEntity == null || eliteEntity.getLivingEntity() == null) return false;
 
         // Don't impale if already pinned
-        if (pinnedEntities.contains(eliteEntity.getLivingEntity().getUniqueId())) return 1.0;
+        if (pinnedEntities.contains(eliteEntity.getLivingEntity().getUniqueId())) return false;
 
         int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.SPEARS);
-        double multiplier = getDamageMultiplier(skillLevel);
 
         // Execute the impale
         activateImpale(player, eliteEntity, skillLevel);
 
-        return multiplier;
+        return true;
     }
 
     /**
      * Reports whether the impale actually landed, so the caller only consumes the cooldown and the
-     * damage bonus on a real activation. Returning 1.0 from checkAndApply means the target was
-     * already pinned (or the skill was unavailable) and nothing happened.
+     * damage bonus on a real activation, independently of its configured damage amount.
      */
     @Override
     public boolean tryActivate(Player player, Object event) {
         if (!(event instanceof EliteMobDamagedByPlayerEvent damageEvent)) return false;
-        return checkAndApply(player, damageEvent) > 1.0;
+        return activateIfEligible(player, damageEvent);
     }
 
     private void activateImpale(Player player, EliteEntity target, int skillLevel) {
@@ -154,9 +146,7 @@ public class ImpalerSkill extends SkillBonus implements CooldownSkill {
     }
 
     public double getDamageMultiplier(int skillLevel) {
-        if (configFields != null) return configFields.calculateValue(skillLevel);
-        // Hardcoded rather than read from config so every server runs the same numbers while the
-        // rebalance is being validated. The 10.0 ceiling is the same cap the config path applied.
+        // 4.0x plus 0.05x per skill level (6.5x at level 50), capped at 10x
         return scaled(BASE_DAMAGE_MULTIPLIER, 0.05, 10.0, skillLevel);
     }
 

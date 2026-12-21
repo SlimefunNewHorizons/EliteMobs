@@ -1,6 +1,11 @@
 package com.magmaguy.elitemobs.quests.menus;
 
 import com.magmaguy.elitemobs.config.DefaultConfig;
+import com.magmaguy.elitemobs.config.EconomySettingsConfig;
+import com.magmaguy.elitemobs.items.ItemDisplayNames;
+import com.magmaguy.elitemobs.items.customloottable.CurrencyCustomLootEntry;
+import com.magmaguy.elitemobs.items.customloottable.EliteCustomLootEntry;
+import com.magmaguy.elitemobs.quests.rewards.QuestReward;
 import com.magmaguy.elitemobs.config.menus.premade.CustomQuestMenuConfig;
 import com.magmaguy.elitemobs.config.menus.premade.DynamicQuestMenuConfig;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
@@ -14,7 +19,7 @@ import com.magmaguy.elitemobs.quests.QuestTracking;
 import com.magmaguy.elitemobs.quests.objectives.DynamicKillObjective;
 import com.magmaguy.elitemobs.quests.objectives.KillObjective;
 import com.magmaguy.elitemobs.quests.objectives.Objective;
-import com.magmaguy.elitemobs.thirdparty.geyser.GeyserDetector;
+import com.magmaguy.elitemobs.menus.MenuPresentation;
 import com.magmaguy.elitemobs.utils.BookMaker;
 import com.magmaguy.elitemobs.utils.DialogMaker;
 import com.magmaguy.magmacore.util.ChatColorConverter;
@@ -49,7 +54,7 @@ public class QuestMenu {
 
     public static void generateQuestMenu(List<? extends Quest> quests, Player player, NPCEntity npcEntity,
                                          boolean returnToPlayerStatus) {
-        if (!PlayerData.getUseBookMenus(player.getUniqueId()) || GeyserDetector.bedrockPlayer(player) || DefaultConfig.isOnlyUseBedrockMenus()) {
+        if (!PlayerData.getUseBookMenus(player.getUniqueId()) || MenuPresentation.usesInventoryMenusForBedrock(player) || DefaultConfig.isOnlyUseBedrockMenus()) {
             generateInventoryQuestEntries(quests, player, npcEntity, returnToPlayerStatus);
         } else if (VersionChecker.serverVersionOlderThan(21,6)) {
             generateBookQuestEntries(quests, player, npcEntity);
@@ -64,6 +69,7 @@ public class QuestMenu {
 
     public static void generateBookQuestEntries(List<? extends Quest> quests, Player player, NPCEntity npcEntity) {
         BookMaker.generateBook(player, generateBookQuestEntriesComponents(quests, player, npcEntity));
+        QuestScreenSession.openedBook(player);
     }
 
     public static TextComponent[] generateBookQuestEntriesComponents(List<? extends Quest> quests, Player player, NPCEntity npcEntity) {
@@ -88,14 +94,14 @@ public class QuestMenu {
     }
 
 
-    private static TextComponent generateHeader(Quest quest) {
+    static TextComponent generateHeader(Quest quest) {
         if (quest instanceof CustomQuest)
             return SpigotMessage.simpleMessage(CustomQuestMenuConfig.getHeaderTextLines().replace("$questName", quest.getQuestName()));
         else
             return SpigotMessage.simpleMessage(DynamicQuestMenuConfig.getHeaderTextLines().replace("$questName", quest.getQuestName()));
     }
 
-    private static List<TextComponent> generateBody(Quest quest) {
+    public static List<TextComponent> generateBody(Quest quest) {
         List<TextComponent> body = new ArrayList<>();
         if (quest instanceof CustomQuest)
             for (String splitString : ((CustomQuest) quest).getCustomQuestsConfigFields().getQuestLore())
@@ -145,6 +151,22 @@ public class QuestMenu {
             return CustomQuestMenuConfig.getRewardsDefaultSummaryLine(quest.getQuestObjectives().getQuestReward());
         else
             return DynamicQuestMenuConfig.getRewardsDefaultSummaryLine(quest.getQuestObjectives().getQuestReward());
+    }
+
+    public static TextComponent describeRewardPreview(Quest quest, QuestReward.PreviewEntry preview) {
+        var entry = preview.source();
+        var item = preview.item();
+        String name;
+        if (entry instanceof CurrencyCustomLootEntry currency)
+            name = currency.getCurrencyAmount() + " " + EconomySettingsConfig.getCurrencyName();
+        else if (item != null) name = ItemDisplayNames.of(item);
+        else if (entry instanceof EliteCustomLootEntry custom) name = custom.getFilename();
+        else name = "?";
+        String template = quest instanceof CustomQuest ? CustomQuestMenuConfig.getRewardsDefaultSummaryLine()
+                : DynamicQuestMenuConfig.getRewardsDefaultSummaryLine();
+        return new TextComponent(template.replace("$amount", String.valueOf(entry == null ? item.getAmount() : entry.getAmount()))
+                .replace("$rewardName", name == null ? "?" : name)
+                .replace("$chance", String.valueOf(entry == null ? 100 : (int) (entry.getChance() * 100))));
     }
 
     private static TextComponent generateAccept(Quest quest, NPCEntity npcEntity) {
@@ -204,7 +226,7 @@ public class QuestMenu {
         if (!((CustomQuest) quest).getCustomQuestsConfigFields().isTrackable()) return new TextComponent();
         if (!CustomQuestMenuConfig.isUseQuestTracking()) return new TextComponent();
         if (!quest.isAccepted()) return new TextComponent();
-        if (!QuestTracking.isTracking(player))
+        if (!QuestTracking.isTracking(player, quest))
             return SpigotMessage.commandHoverMessage(CustomQuestMenuConfig.getTrackTextLines(),
                     CustomQuestMenuConfig.getTrackHoverLines(), CustomQuestMenuConfig.getTrackCommandLines().replace("$questID", quest.getQuestID() + ""));
         else
@@ -231,6 +253,7 @@ public class QuestMenu {
     }
 
     public static class QuestText {
+        private final Quest quest;
         @Getter
         private final TextComponent header;
         @Getter
@@ -241,24 +264,28 @@ public class QuestMenu {
         private final List<TextComponent> summary;
         @Getter
         private final TextComponent fixedRewards;
-        @Getter
-        private final List<TextComponent> rewards;
+        private List<TextComponent> rewards;
         @Getter
         private final TextComponent accept;
         @Getter
         private TextComponent track;
 
         public QuestText(Quest quest, NPCEntity npcEntity, Player player) {
+            this.quest = quest;
             header = generateHeader(quest);
             body = generateBody(quest);
             fixedSummary = generateFixedSummary(quest);
             summary = generateSummary(quest);
             fixedRewards = generateFixedRewards(quest);
-            rewards = generateRewards(quest);
             accept = generateAccept(quest, npcEntity);
             track = null;
             if (quest instanceof CustomQuest)
                 track = generateTrack(player, quest);
+        }
+
+        public List<TextComponent> getRewards() {
+            if (rewards == null) rewards = generateRewards(quest);
+            return rewards;
         }
     }
 

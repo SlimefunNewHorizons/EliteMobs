@@ -1,5 +1,7 @@
 package com.magmaguy.elitemobs.menus;
 
+import com.magmaguy.magmacore.util.Logger;
+
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.EconomySettingsConfig;
 import com.magmaguy.elitemobs.config.SpecialItemSystemsConfig;
@@ -10,6 +12,8 @@ import com.magmaguy.elitemobs.items.ItemTagger;
 import com.magmaguy.elitemobs.items.ShareItem;
 import com.magmaguy.elitemobs.items.upgradesystem.EliteEnchantmentItems;
 import com.magmaguy.elitemobs.items.upgradesystem.UpgradeSystem;
+import com.magmaguy.elitemobs.items.upgradesystem.EnchantmentAcquisition;
+import com.magmaguy.elitemobs.items.upgradesystem.EnchantmentProgression;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Round;
 import net.md_5.bungee.api.ChatMessageType;
@@ -33,41 +37,88 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class ItemEnchantmentMenu extends EliteMenu {
 
-    private static final String MENU_NAME = ItemEnchantmentMenuConfig.getMenuName();
-    private static final int CANCEL_SLOT = ItemEnchantmentMenuConfig.getCancelSlot();
-    private static final ItemStack cancelButton = ItemEnchantmentMenuConfig.getCancelButton();
-    private static final int CONFIRM_SLOT = ItemEnchantmentMenuConfig.getConfirmSlot();
-    private static final ItemStack confirmButton = ItemEnchantmentMenuConfig.getConfirmButton();
-    private static final int INFO_SLOT = ItemEnchantmentMenuConfig.getInfoSlot();
-    private static final ItemStack infoButton = ItemEnchantmentMenuConfig.getInfoButton();
-    private static final int ITEM_SLOT = ItemEnchantmentMenuConfig.getItemSlot();
-    private static final int ENCHANTED_BOOK_SLOT = ItemEnchantmentMenuConfig.getEnchantedBookSlot();
-    private static final int ITEM_INFO_SLOT = ItemEnchantmentMenuConfig.getItemInfoSlot();
-    private static final ItemStack itemInfoItemButton = ItemEnchantmentMenuConfig.getItemInfoButton();
-    private static final int ENCHANTED_BOOK_INFO_SLOT = ItemEnchantmentMenuConfig.getEnchantedBookInfoSlot();
-    private static final ItemStack enchantedBookInfoButton = ItemEnchantmentMenuConfig.getEnchantedBookInfoButton();
-    private static final List<String> confirmButtonLore = confirmButton.getItemMeta().getLore();
-    private static final int LUCKY_TICKET_SLOT = ItemEnchantmentMenuConfig.getLuckyTicketSlot();
-    private static final int LUCKY_TICKET_INFO_SLOT = ItemEnchantmentMenuConfig.getLuckyTicketInfoSlot();
-    private static final ItemStack luckyTicketInfoButton = ItemEnchantmentMenuConfig.getLuckyTicketInfoButton();
+    // Read on every use so /em reload applies edits to item_enchantment_menu.yml; open menus are closed on reload.
+    private static String menuName() {
+        return ItemEnchantmentMenuConfig.getMenuName();
+    }
 
-    private static final double LUCKY_TICKET_MULTIPLIER = SpecialItemSystemsConfig.getLuckyTicketMultiplier();
-    private static final double CRITICAL_FAILURE_CHANCE = SpecialItemSystemsConfig.getCriticalFailureChance();
-    private static final double CHALLENGE_CHANCE = SpecialItemSystemsConfig.getChallengeChance();
+    private static int cancelSlot() {
+        return ItemEnchantmentMenuConfig.getCancelSlot();
+    }
+
+    private static ItemStack cancelButton() {
+        return ItemEnchantmentMenuConfig.getCancelButton();
+    }
+
+    private static int confirmSlot() {
+        return ItemEnchantmentMenuConfig.getConfirmSlot();
+    }
+
+    private static ItemStack confirmButton() {
+        return ItemEnchantmentMenuConfig.getConfirmButton();
+    }
+
+    private static int infoSlot() {
+        return ItemEnchantmentMenuConfig.getInfoSlot();
+    }
+
+    private static ItemStack infoButton() {
+        return ItemEnchantmentMenuConfig.getInfoButton();
+    }
+
+    private static int itemSlot() {
+        return ItemEnchantmentMenuConfig.getItemSlot();
+    }
+
+    private static int enchantedBookSlot() {
+        return ItemEnchantmentMenuConfig.getEnchantedBookSlot();
+    }
+
+    private static int itemInfoSlot() {
+        return ItemEnchantmentMenuConfig.getItemInfoSlot();
+    }
+
+    private static ItemStack itemInfoItemButton() {
+        return ItemEnchantmentMenuConfig.getItemInfoButton();
+    }
+
+    private static int enchantedBookInfoSlot() {
+        return ItemEnchantmentMenuConfig.getEnchantedBookInfoSlot();
+    }
+
+    private static ItemStack enchantedBookInfoButton() {
+        return ItemEnchantmentMenuConfig.getEnchantedBookInfoButton();
+    }
+
+    private static List<String> confirmButtonLore() {
+        return confirmButton().getItemMeta().getLore();
+    }
+
+    private static int luckyTicketSlot() {
+        return ItemEnchantmentMenuConfig.getLuckyTicketSlot();
+    }
+
+    private static int luckyTicketInfoSlot() {
+        return ItemEnchantmentMenuConfig.getLuckyTicketInfoSlot();
+    }
+
+    private static ItemStack luckyTicketInfoButton() {
+        return ItemEnchantmentMenuConfig.getLuckyTicketInfoButton();
+    }
 
     public ItemEnchantmentMenu(Player player) {
-        String name = MENU_NAME;
+        String name = menuName();
         if (DefaultConfig.useResourcePackModels())
-            name = ChatColor.WHITE + "\uDB83\uDEF1\uDB83\uDE01\uDB83\uDEF5           " + MENU_NAME;
+            name = ChatColor.WHITE + "\uDB83\uDEF1\uDB83\uDE01\uDB83\uDEF5           " + menuName();
         Inventory inventory = Bukkit.createInventory(player, 54, name);
         ItemEnchantMenuEvents.menus.add(inventory);
 
-        inventory.setItem(INFO_SLOT, infoButton);
-        inventory.setItem(ENCHANTED_BOOK_INFO_SLOT, enchantedBookInfoButton);
-        inventory.setItem(ITEM_INFO_SLOT, itemInfoItemButton);
-        inventory.setItem(CANCEL_SLOT, cancelButton);
-        inventory.setItem(CONFIRM_SLOT, confirmButton);
-        inventory.setItem(LUCKY_TICKET_INFO_SLOT, luckyTicketInfoButton);
+        inventory.setItem(infoSlot(), infoButton());
+        inventory.setItem(enchantedBookInfoSlot(), enchantedBookInfoButton());
+        inventory.setItem(itemInfoSlot(), itemInfoItemButton());
+        inventory.setItem(cancelSlot(), cancelButton());
+        inventory.setItem(confirmSlot(), confirmButton());
+        inventory.setItem(luckyTicketInfoSlot(), luckyTicketInfoButton());
 
         updateConfirmButton(inventory);
 
@@ -75,74 +126,30 @@ public class ItemEnchantmentMenu extends EliteMenu {
     }
 
     private static void updateConfirmButton(Inventory inventory) {
-        ItemStack newButton = confirmButton.clone();
+        ItemStack newButton = confirmButton().clone();
         ItemMeta itemMeta = newButton.getItemMeta();
         List<String> newLore = new ArrayList<>();
-        EnumMap<Chance, Double> chances = getChanceBreakdown(inventory);
-        for (String string : confirmButtonLore)
-            newLore.add(string
-                    .replace("$price", EconomyHandler.formatCurrency(price(inventory)))
-                    .replace("$currencyName", EconomySettingsConfig.getCurrencyName())
-                    .replace("$successChance", (Round.twoDecimalPlaces(chances.get(Chance.SUCCESS) * 100)) + "")
-                    .replace("$criticalFailureChance", (Round.twoDecimalPlaces(chances.get(Chance.CRITICAL_FAILURE) * 100)) + "")
-                    .replace("$challengeChance", (Round.twoDecimalPlaces(chances.get(Chance.CHALLENGE) * 100)) + "")
-                    .replace("$failureChance", (Round.twoDecimalPlaces(chances.get(Chance.FAILURE) * 100)) + ""));
+        try {
+            var item = inventory.getItem(itemSlot());
+            var quote = EnchantmentProgression.quote(item, inventory.getItem(luckyTicketSlot()) != null);
+            for (String string : confirmButtonLore())
+                newLore.add(string
+                        .replace("$price", EconomyHandler.formatCurrency(item == null ? 0 : quote.price()))
+                        .replace("$currencyName", EconomySettingsConfig.getCurrencyName())
+                        .replace("$successChance", Double.toString(Round.twoDecimalPlaces(quote.success() * 100)))
+                        .replace("$criticalFailureChance", Double.toString(Round.twoDecimalPlaces(quote.criticalFailure() * 100)))
+                        .replace("$challengeChance", Double.toString(Round.twoDecimalPlaces(quote.challenge() * 100)))
+                        .replace("$failureChance", Double.toString(Round.twoDecimalPlaces(quote.failure() * 100))));
+        } catch (RuntimeException invalid) {
+            newLore.add(ItemEnchantmentMenuConfig.getInvalidSettingsLore());
+        }
         itemMeta.setLore(newLore);
         newButton.setItemMeta(itemMeta);
-        inventory.setItem(CONFIRM_SLOT, newButton);
-    }
-
-    //Order goes  SUCCESS -> CRITICAL_FAILURE -> CHALLENGE -> FAILURE
-    private static EnumMap<Chance, Double> getChanceBreakdown(Inventory inventory) {
-        EnumMap<Chance, Double> chances = new EnumMap<>(Chance.class);
-        boolean luckyTicket = inventory.getItem(LUCKY_TICKET_SLOT) != null;
-
-        double currentTotal = 1d;
-        double criticalFailure = CRITICAL_FAILURE_CHANCE;
-
-        double success = successChance(inventory);
-        currentTotal -= success;
-        chances.put(Chance.SUCCESS, success);
-        if (success == 1) {
-            chances.put(Chance.SUCCESS, 1D);
-            chances.put(Chance.CRITICAL_FAILURE, 0D);
-            chances.put(Chance.CHALLENGE, 0D);
-            chances.put(Chance.FAILURE, 0D);
-            return chances;
-        }
-
-        if (luckyTicket) criticalFailure /= 2D;
-        criticalFailure *= currentTotal;
-        criticalFailure = Round.twoDecimalPlaces(criticalFailure);
-        chances.put(Chance.CRITICAL_FAILURE, criticalFailure);
-
-        currentTotal -= criticalFailure;
-        double challenge = Round.twoDecimalPlaces(currentTotal * CHALLENGE_CHANCE);
-
-        chances.put(Chance.CHALLENGE, challenge);
-
-        currentTotal -= challenge;
-        chances.put(Chance.FAILURE, Round.twoDecimalPlaces(currentTotal));
-
-        return chances;
-    }
-
-    private static int price(Inventory inventory) {
-        ItemStack itemStack = inventory.getItem(ITEM_SLOT);
-        if (itemStack == null) return 0;
-        return (int) Math.pow(ItemTagger.getEnchantmentCount(itemStack) + 1D, 4);
-    }
-
-    private static double successChance(Inventory inventory) {
-        ItemStack itemStack = inventory.getItem(ITEM_SLOT);
-        if (itemStack == null) return 0;
-        double chance = 100.0 / (ItemTagger.getEnchantmentCount(itemStack) + 1.0) * 4;
-        if (inventory.getItem(LUCKY_TICKET_SLOT) != null) chance *= LUCKY_TICKET_MULTIPLIER;
-        return Round.twoDecimalPlaces(Math.min(1, chance / 100));
+        inventory.setItem(confirmSlot(), newButton);
     }
 
     public static void broadcastEnchantmentMessage(ItemStack upgradedItem, Player upgradingPlayer, String message) {
-        if (SpecialItemSystemsConfig.isAnnounceImportantEnchantments() && ItemTagger.getEnchantmentCount(upgradedItem) > 10)
+        if (SpecialItemSystemsConfig.isAnnounceImportantEnchantments() && EnchantmentProgression.weight(upgradedItem) > 10)
             if (!message.contains("$itemName"))
                 Bukkit.getOnlinePlayers().forEach(player -> player.spigot().sendMessage(
                         ChatMessageType.CHAT, TextComponent.fromLegacyText(
@@ -171,16 +178,38 @@ public class ItemEnchantmentMenu extends EliteMenu {
 
     public static class ItemEnchantMenuEvents implements Listener {
         private static final Set<Inventory> menus = new HashSet<>();
+        private static final Set<Inventory> processing = new HashSet<>();
+        private final java.util.function.DoubleSupplier outcomeRandom;
 
-        public static void shutdown() {
-            menus.clear();
+        public ItemEnchantMenuEvents() {
+            this(() -> ThreadLocalRandom.current().nextDouble());
         }
 
-        @EventHandler
+        ItemEnchantMenuEvents(java.util.function.DoubleSupplier outcomeRandom) {
+            this.outcomeRandom = Objects.requireNonNull(outcomeRandom);
+        }
+
+        public static void shutdown() {
+            for (Inventory inventory : new ArrayList<>(menus)) {
+                menus.remove(inventory);
+                for (var viewer : new ArrayList<>(inventory.getViewers())) {
+                    EliteMenu.cancel(viewer, inventory, viewer.getInventory(), List.of(itemSlot(), enchantedBookSlot(), luckyTicketSlot()));
+                    viewer.closeInventory();
+                }
+            }
+            menus.clear();
+            processing.clear();
+        }
+
+        @EventHandler(priority = org.bukkit.event.EventPriority.HIGHEST, ignoreCancelled = true)
         public void onInventoryInteract(InventoryClickEvent event) {
             if (!EliteMenu.isEliteMenu(event, menus)) return;
             event.setCancelled(true);
+            if (processing.contains(event.getView().getTopInventory())) return;
             if (!SharedShopElements.itemNullPointerPrevention(event)) return;
+            Inventory inventory = event.getView().getTopInventory();
+            ItemStack previousInput = inventory.getItem(itemSlot());
+            ItemStack previousBook = inventory.getItem(enchantedBookSlot());
 
             if (isTopMenu(event)) {
                 handleTopInventory(event);
@@ -188,11 +217,18 @@ public class ItemEnchantmentMenu extends EliteMenu {
                 handleBottomInventory(event);
             }
 
-            if (event.getInventory().getItem(ENCHANTED_BOOK_SLOT) != null &&
-                    event.getInventory().getItem(ITEM_SLOT) != null &&
-                    !UpgradeSystem.isValidUpgrade(event.getView().getTopInventory().getItem(ITEM_SLOT),
-                            event.getView().getTopInventory().getItem(ENCHANTED_BOOK_SLOT))) {
+            if (!menus.contains(inventory) || event.getWhoClicked().getOpenInventory().getTopInventory() != inventory) return;
+            ItemStack input = inventory.getItem(itemSlot()), book = inventory.getItem(enchantedBookSlot());
+            if (input == null || book == null
+                    || (Objects.equals(previousInput, input) && Objects.equals(previousBook, book))) return;
+            try {
+                UpgradeSystem.preview(input, book);
+            } catch (com.magmaguy.magmacore.enchantments.EnchantmentItems.LimitExceededException limit) {
                 event.getWhoClicked().sendMessage(ItemEnchantmentMenuConfig.getEnchantmentLimitMessage());
+                event.getWhoClicked().closeInventory();
+            } catch (RuntimeException invalid) {
+                Logger.warn("Rejected enchantment preview: " + invalid.getMessage());
+                event.getWhoClicked().sendMessage(ItemEnchantmentMenuConfig.getIncompatibleEnchantmentMessage());
                 event.getWhoClicked().closeInventory();
             }
         }
@@ -211,13 +247,13 @@ public class ItemEnchantmentMenu extends EliteMenu {
         private void handleTopInventory(InventoryClickEvent event) {
             int clickedSlot = event.getSlot();
 
-            if (clickedSlot == CANCEL_SLOT) event.getWhoClicked().closeInventory();
-            else if (clickedSlot == CONFIRM_SLOT) confirm(event);
-            else if (clickedSlot == ITEM_SLOT || clickedSlot == ENCHANTED_BOOK_SLOT || clickedSlot == LUCKY_TICKET_SLOT) {
+            if (clickedSlot == cancelSlot()) event.getWhoClicked().closeInventory();
+            else if (clickedSlot == confirmSlot()) confirm(event);
+            else if (clickedSlot == itemSlot() || clickedSlot == enchantedBookSlot() || clickedSlot == luckyTicketSlot()) {
                 moveItemDown(event.getView().getTopInventory(), clickedSlot, event.getWhoClicked());
                 event.getClickedInventory().clear(clickedSlot);
-                if (clickedSlot == ITEM_SLOT && event.getView().getTopInventory().getItem(ENCHANTED_BOOK_SLOT) != null)
-                    moveItemDown(event.getView().getTopInventory(), ENCHANTED_BOOK_SLOT, event.getWhoClicked());
+                if (clickedSlot == itemSlot() && event.getView().getTopInventory().getItem(enchantedBookSlot()) != null)
+                    moveItemDown(event.getView().getTopInventory(), enchantedBookSlot(), event.getWhoClicked());
                 updateConfirmButton(event.getInventory());
             }
 
@@ -225,134 +261,90 @@ public class ItemEnchantmentMenu extends EliteMenu {
 
         private void handleBottomInventory(InventoryClickEvent event) {
             if (EliteEnchantmentItems.isEliteEnchantmentBook(event.getCurrentItem())) {
-                if (event.getInventory().getItem(ENCHANTED_BOOK_SLOT) == null)
-                    moveOneItemUp(ENCHANTED_BOOK_SLOT, event);
-                else
                 //Make sure enchant books themselves can't be enchanted
-                {
-                }
+                if (event.getInventory().getItem(enchantedBookSlot()) == null)
+                    moveOneItemUp(enchantedBookSlot(), event);
             } else if (EliteEnchantmentItems.isEliteLuckyTicket(event.getCurrentItem()) &&
-                    event.getView().getTopInventory().getItem(LUCKY_TICKET_SLOT) == null) {
-                moveOneItemUp(LUCKY_TICKET_SLOT, event);
+                    event.getView().getTopInventory().getItem(luckyTicketSlot()) == null) {
+                moveOneItemUp(luckyTicketSlot(), event);
                 updateConfirmButton(event.getInventory());
             } else if (ItemTagger.isEliteItem(event.getCurrentItem()) &&
-                    event.getInventory().getItem(ITEM_SLOT) == null) {
-                moveOneItemUp(ITEM_SLOT, event);
+                    event.getInventory().getItem(itemSlot()) == null) {
+                moveOneItemUp(itemSlot(), event);
                 updateConfirmButton(event.getInventory());
             }
         }
 
         private void confirm(InventoryClickEvent event) {
-            double price = price(event.getView().getTopInventory());
-            if (EconomyHandler.checkCurrency(event.getWhoClicked().getUniqueId()) < price) {
-                event.getWhoClicked().sendMessage(SpecialItemSystemsConfig.getInsufficientFundsMessage()
-                        .replace("$price", EconomyHandler.formatCurrency(price))
-                        .replace("$currencyName", EconomySettingsConfig.getCurrencyName())
-                        .replace("$currentAmount", EconomyHandler.formatCurrency(EconomyHandler.checkCurrency(event.getWhoClicked().getUniqueId())))
-                        .replace("$itemName", event.getView().getTopInventory().getItem(ITEM_SLOT).getItemMeta().getDisplayName()));
-                event.getWhoClicked().closeInventory();
-                return;
-            }
-
-            if (event.getView().getTopInventory().getItem(ITEM_SLOT) == null ||
-                    event.getView().getTopInventory().getItem(ENCHANTED_BOOK_SLOT) == null) {
-                event.getWhoClicked().sendMessage(ItemEnchantmentMenuConfig.getMissingItemsMessage());
-                return;
-            }
-
-            EconomyHandler.subtractCurrency(event.getWhoClicked().getUniqueId(), price);
-            event.getWhoClicked().sendMessage(SpecialItemSystemsConfig.getNewFundsMessage()
-                    .replace("$price", EconomyHandler.formatCurrency(price))
-                    .replace("$currencyName", EconomySettingsConfig.getCurrencyName())
-                    .replace("$currentAmount", EconomyHandler.formatCurrency(EconomyHandler.checkCurrency(event.getWhoClicked().getUniqueId()))));
-
+            Inventory inventory = event.getView().getTopInventory();
+            if (!processing.add(inventory)) return;
+            EnchantmentAcquisition attempt = null;
             Player player = (Player) event.getWhoClicked();
-            returnInputRemainder(event.getView().getTopInventory(), ENCHANTED_BOOK_SLOT, player);
-            returnInputRemainder(event.getView().getTopInventory(), LUCKY_TICKET_SLOT, player);
-
-            EnumMap<Chance, Double> chance = getChanceBreakdown(event.getView().getTopInventory());
-            switch (rollChance(chance)) {
-                case SUCCESS -> success(event);
-                case CRITICAL_FAILURE -> criticalFailure(event);
-                case CHALLENGE -> challenge(event);
-                case FAILURE -> failure(event);
+            try {
+                ItemStack input = inventory.getItem(itemSlot());
+                ItemStack book = inventory.getItem(enchantedBookSlot());
+                if (input == null || book == null) {
+                    player.sendMessage(ItemEnchantmentMenuConfig.getMissingItemsMessage());
+                    return;
+                }
+                attempt = new EnchantmentAcquisition(player, input, book, inventory.getItem(luckyTicketSlot()));
+                if (!attempt.purchase(inventory, itemSlot(), enchantedBookSlot(), luckyTicketSlot(),
+                        () -> menus.contains(inventory) && player.getOpenInventory().getTopInventory() == inventory)) {
+                    player.sendMessage(ItemEnchantmentMenuConfig.getPurchaseNotCompletedMessage());
+                    return;
+                }
+                // Inputs are now exclusively owned by the attempt; close events cannot return them twice.
+                player.closeInventory();
+                switch (rollChance(attempt.quote())) {
+                    case SUCCESS -> {
+                        attempt.success();
+                        player.sendMessage(DefaultConfig.getEnchantmentChallengeSuccessMessage());
+                        broadcastEnchantmentMessage(attempt.upgraded(), player, SpecialItemSystemsConfig.getSuccessAnnouncement());
+                    }
+                    case CRITICAL_FAILURE -> {
+                        attempt.criticalFailure();
+                        player.sendMessage(DefaultConfig.getEnchantmentChallengeCriticalFailureMessage());
+                        broadcastEnchantmentMessage(attempt.original(), player, SpecialItemSystemsConfig.getCriticalFailureAnnouncement());
+                    }
+                    case FAILURE -> {
+                        attempt.failure();
+                        player.sendMessage(DefaultConfig.getEnchantmentChallengeFailureMessage());
+                    }
+                    case CHALLENGE -> {
+                        if (!EnchantmentDungeonInstance.setupRandomEnchantedChallengeDungeon(player, attempt)) {
+                            attempt.success();
+                            player.sendMessage(DefaultConfig.getEnchantmentChallengeSuccessMessage());
+                            broadcastEnchantmentMessage(attempt.upgraded(), player, SpecialItemSystemsConfig.getSuccessAnnouncement());
+                        } else if (attempt.isOwned()) {
+                            player.sendMessage(DefaultConfig.getEnchantmentChallengeStartMessage());
+                            player.sendMessage(DefaultConfig.getEnchantmentChallengeConsequencesMessage());
+                            broadcastEnchantmentMessage(attempt.original(), player, SpecialItemSystemsConfig.getChallengeAnnouncement());
+                        }
+                    }
+                }
+            } catch (com.magmaguy.magmacore.enchantments.EnchantmentItems.LimitExceededException limit) {
+                if (attempt != null) attempt.abort("enchantment limit changed: " + limit.getMessage());
+                player.sendMessage(ItemEnchantmentMenuConfig.getEnchantmentLimitMessage());
+            } catch (RuntimeException invalid) {
+                if (attempt != null) attempt.abort("enchantment operation failed: " + invalid);
+                player.sendMessage(ItemEnchantmentMenuConfig.getAttemptNotCompletedMessage());
+                com.magmaguy.elitemobs.MetadataHandler.PLUGIN.getLogger().warning("Enchantment attempt failed: " + invalid);
+            } finally {
+                processing.remove(inventory);
             }
-
-            event.getView().getTopInventory().clear();
-            event.getWhoClicked().closeInventory();
         }
 
-        private Chance rollChance(EnumMap<Chance, Double> chance) {
-            double rolledChance = ThreadLocalRandom.current().nextDouble();
-            double threshold = chance.get(Chance.SUCCESS);
-            if (rolledChance < threshold) return Chance.SUCCESS;
-            threshold += chance.get(Chance.CRITICAL_FAILURE);
-            if (rolledChance < threshold) return Chance.CRITICAL_FAILURE;
-            threshold += chance.get(Chance.CHALLENGE);
-            if (rolledChance < threshold) return Chance.CHALLENGE;
+        private Chance rollChance(EnchantmentProgression.Quote quote) {
+            double rolled = outcomeRandom.getAsDouble();
+            if (!Double.isFinite(rolled) || rolled < 0D || rolled >= 1D)
+                throw new IllegalStateException("Invalid enchantment outcome sample");
+            double threshold = quote.success();
+            if (rolled < threshold) return Chance.SUCCESS;
+            threshold += quote.criticalFailure();
+            if (rolled < threshold) return Chance.CRITICAL_FAILURE;
+            threshold += quote.challenge();
+            if (rolled < threshold) return Chance.CHALLENGE;
             return Chance.FAILURE;
-        }
-
-        private void failure(InventoryClickEvent event) {
-            event.getWhoClicked().sendMessage(DefaultConfig.getEnchantmentChallengeFailureMessage());
-            moveItemDown(event.getView().getTopInventory(), ITEM_SLOT, event.getWhoClicked());
-        }
-
-        private void challenge(InventoryClickEvent event) {
-            Player player = (Player) event.getWhoClicked();
-            Inventory topInventory = event.getView().getTopInventory();
-            ItemStack currentItem = topInventory.getItem(ITEM_SLOT);
-            ItemStack challengeItem = cloneSingleItem(currentItem);
-            ItemStack enchantedBook = cloneSingleItem(topInventory.getItem(ENCHANTED_BOOK_SLOT));
-            if (!EnchantmentDungeonInstance.setupRandomEnchantedChallengeDungeon(player,
-                    UpgradeSystem.upgrade(challengeItem, enchantedBook),
-                    challengeItem)) {
-                success(event);
-                return;
-            }
-            returnInputRemainder(topInventory, ITEM_SLOT, player);
-
-            event.getWhoClicked().sendMessage(DefaultConfig.getEnchantmentChallengeStartMessage());
-            event.getWhoClicked().sendMessage(DefaultConfig.getEnchantmentChallengeConsequencesMessage());
-            broadcastEnchantmentMessage(challengeItem, player, SpecialItemSystemsConfig.getChallengeAnnouncement());
-        }
-
-        private void criticalFailure(InventoryClickEvent event) {
-            returnInputRemainder(event.getView().getTopInventory(), ITEM_SLOT, (Player) event.getWhoClicked());
-            event.getWhoClicked().sendMessage(DefaultConfig.getEnchantmentChallengeCriticalFailureMessage());
-            broadcastEnchantmentMessage(event.getView().getTopInventory().getItem(ITEM_SLOT), (Player) event.getWhoClicked(), SpecialItemSystemsConfig.getCriticalFailureAnnouncement());
-        }
-
-        private void success(InventoryClickEvent event) {
-            Player player = (Player) event.getWhoClicked();
-            Inventory topInventory = event.getView().getTopInventory();
-            ItemStack upgradedItem = UpgradeSystem.upgrade(cloneSingleItem(topInventory.getItem(ITEM_SLOT)),
-                    cloneSingleItem(topInventory.getItem(ENCHANTED_BOOK_SLOT)));
-            returnInputRemainder(topInventory, ITEM_SLOT, player);
-            giveOrDrop(player, upgradedItem);
-            event.getWhoClicked().sendMessage(DefaultConfig.getEnchantmentChallengeSuccessMessage());
-            broadcastEnchantmentMessage(upgradedItem, (Player) event.getWhoClicked(), SpecialItemSystemsConfig.getSuccessAnnouncement());
-        }
-
-        private ItemStack cloneSingleItem(ItemStack itemStack) {
-            ItemStack clone = itemStack.clone();
-            clone.setAmount(1);
-            return clone;
-        }
-
-        private void returnInputRemainder(Inventory inventory, int slot, Player player) {
-            ItemStack itemStack = inventory.getItem(slot);
-            if (itemStack == null || itemStack.getAmount() <= 1) return;
-            ItemStack remainder = itemStack.clone();
-            remainder.setAmount(itemStack.getAmount() - 1);
-            itemStack.setAmount(1);
-            giveOrDrop(player, remainder);
-        }
-
-        private void giveOrDrop(Player player, ItemStack itemStack) {
-            HashMap<Integer, ItemStack> leftovers = player.getInventory().addItem(itemStack);
-            if (!leftovers.isEmpty())
-                leftovers.values().forEach(leftover -> player.getWorld().dropItem(player.getLocation(), leftover));
         }
 
         @EventHandler
@@ -360,7 +352,7 @@ public class ItemEnchantmentMenu extends EliteMenu {
             if (menus.contains(event.getInventory())) {
                 menus.remove(event.getInventory());
                 EliteMenu.cancel(event.getPlayer(), event.getView().getTopInventory(), event.getView().getBottomInventory(),
-                        new ArrayList<>(List.of(ITEM_SLOT, ENCHANTED_BOOK_SLOT, LUCKY_TICKET_SLOT)));
+                        new ArrayList<>(List.of(itemSlot(), enchantedBookSlot(), luckyTicketSlot())));
             }
         }
 

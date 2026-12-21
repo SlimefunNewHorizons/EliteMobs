@@ -5,8 +5,10 @@ import com.magmaguy.elitemobs.instanced.MatchInstance;
 import com.magmaguy.elitemobs.instanced.dungeons.DynamicDungeonInstance;
 import com.magmaguy.elitemobs.items.LootTables;
 import com.magmaguy.elitemobs.items.customloottable.CustomLootTable;
+import com.magmaguy.elitemobs.items.customloottable.CustomLootEntry;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
 import com.magmaguy.elitemobs.quests.DynamicQuestLevel;
+import com.magmaguy.elitemobs.quests.CustomQuest;
 import com.magmaguy.elitemobs.quests.objectives.Objective;
 import com.magmaguy.elitemobs.quests.objectives.QuestObjectives;
 import com.magmaguy.elitemobs.skills.CombatLevelCalculator;
@@ -18,11 +20,13 @@ import org.bukkit.inventory.ItemStack;
 
 import java.io.Serializable;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class QuestReward implements Serializable {
+    private static final long serialVersionUID = -2611659941991762555L;
 
     @Getter
     private final int rewardLevel;
@@ -31,6 +35,24 @@ public class QuestReward implements Serializable {
     @Getter
     private CustomLootTable customLootTable = null;
     private boolean generateProceduralReward = false;
+    @Getter
+    private transient QuestRewardOffer offer;
+
+    public boolean hasChoices() {
+        return customLootTable != null && customLootTable.getRewardChoices() > 0;
+    }
+
+    public QuestRewardOffer prepareOffer(CustomQuest quest, Player player) {
+        if (offer == null) {
+            offer = QuestRewardOffer.roll(quest, player, getEffectiveRewardLevel(player), customLootTable);
+            PlayerData.updateQuestStatus(playerUUID);
+        }
+        return offer;
+    }
+
+    public void restoreOffer(CustomQuestsConfigFields fields, QuestRewardOffer.Snapshot snapshot) {
+        if (hasChoices()) offer = QuestRewardOffer.restore(customLootTable, fields, snapshot);
+    }
 
     public QuestReward(int rewardLevel, QuestObjectives questObjectives, Player player) {
         this.rewardLevel = DynamicQuestLevel.clamp(rewardLevel);
@@ -52,6 +74,27 @@ public class QuestReward implements Serializable {
         this.rewardLevel = customQuestsConfigFields.getQuestLevel() * 10;
         this.playerUUID = player.getUniqueId();
         this.customLootTable = new CustomLootTable(customQuestsConfigFields);
+    }
+
+    private QuestReward(int rewardLevel, UUID playerUUID, CustomLootTable customLootTable, boolean generateProceduralReward) {
+        this.rewardLevel = rewardLevel;
+        this.playerUUID = playerUUID;
+        this.customLootTable = customLootTable;
+        this.generateProceduralReward = generateProceduralReward;
+    }
+
+    /**
+     * Player-data persistence only: rebuilds a saved reward with its saved level and a loot table the caller rebuilt
+     * from the reward's stored reference.
+     */
+    public static QuestReward restore(int rewardLevel, UUID playerUUID, CustomLootTable customLootTable,
+                                      boolean generateProceduralReward) {
+        return new QuestReward(rewardLevel, playerUUID, customLootTable, generateProceduralReward);
+    }
+
+    /** Player-data persistence only: whether turning in also generates a procedural item at the player's level. */
+    public boolean isProceduralReward() {
+        return generateProceduralReward;
     }
 
     /**
@@ -81,6 +124,7 @@ public class QuestReward implements Serializable {
     }
 
     public void doRewards(Player player) {
+        if (hasChoices()) return; // Choice quests must settle a validated offer through QuestCompleteEvent.
         if (player == null) {
             Logger.warn("Tried to give quest rewards to an offline or missing player with UUID " + playerUUID + ". Rewards were skipped to prevent an error.");
             return;
@@ -99,14 +143,25 @@ public class QuestReward implements Serializable {
     }
 
     public List<ItemStack> previewRewards() {
+        return previewRewardEntries().stream().map(PreviewEntry::item).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+    }
+
+    /** One sampled preview, retaining entry identity after permission, difficulty and chance filtering. */
+    public List<PreviewEntry> previewRewardEntries() {
         Player player = Bukkit.getPlayer(playerUUID);
         int effectiveLevel = getEffectiveRewardLevel(player);
-        List<ItemStack> items = customLootTable.previewQuestDrop(player, effectiveLevel);
+        List<PreviewEntry> items = new ArrayList<>();
+        if (customLootTable != null)
+            for (CustomLootEntry entry : customLootTable.getEntries())
+                if (entry.willDrop(player)) items.add(new PreviewEntry(entry, entry.previewDrop(effectiveLevel, player)));
         if (generateProceduralReward) {
             ItemStack itemReward = LootTables.generateItemStack(effectiveLevel, player, null);
-            if (itemReward != null) items.add(itemReward);
+            if (itemReward != null) items.add(new PreviewEntry(null, itemReward));
         }
         return items;
     }
+
+    public record PreviewEntry(CustomLootEntry source, ItemStack item) {}
 
 }

@@ -19,6 +19,9 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntitySpawnEvent;
 
+import java.util.Set;
+import java.util.UUID;
+
 
 public class CustomModel implements CustomModelInterface {
     @Getter
@@ -29,11 +32,11 @@ public class CustomModel implements CustomModelInterface {
     private CustomModelFMM customModelFMM;
     private boolean initialized = false;
 
-    private CustomModel(LivingEntity livingEntity, String modelName, String nametagName) {
+    private CustomModel(LivingEntity livingEntity, String modelName, String nametagName, boolean rideable) {
         switch (modelPlugin) {
             case FREE_MINECRAFT_MODELS:
-                customModelFMM = new CustomModelFMM(livingEntity, modelName, nametagName);
-                initialized = true;
+                customModelFMM = new CustomModelFMM(livingEntity, modelName, nametagName, rideable);
+                initialized = customModelFMM.getDynamicEntity() != null;
                 break;
             case MODEL_ENGINE:
                 customModelMEG = new CustomModelMEG(livingEntity, modelName, nametagName);
@@ -48,7 +51,7 @@ public class CustomModel implements CustomModelInterface {
         switch (modelPlugin) {
             case FREE_MINECRAFT_MODELS:
                 customModelFMM = new CustomModelFMM(livingEntity, modelName, nametagName, leftClickCallback, rightClickCallback);
-                initialized = true;
+                initialized = customModelFMM.getDynamicEntity() != null;
                 break;
             case MODEL_ENGINE:
                 customModelMEG = new CustomModelMEG(livingEntity, modelName, nametagName);
@@ -104,7 +107,13 @@ public class CustomModel implements CustomModelInterface {
     }
 
     public static CustomModel generateCustomModel(LivingEntity livingEntity, String modelName, String nametagName) {
-        CustomModel customModel = new CustomModel(livingEntity, modelName, nametagName);
+        return generateCustomModel(livingEntity, modelName, nametagName, false);
+    }
+
+    /** A rideable model leaves its body tracked by clients, so players seated on that body travel with it. */
+    public static CustomModel generateCustomModel(LivingEntity livingEntity, String modelName, String nametagName,
+                                                  boolean rideable) {
+        CustomModel customModel = new CustomModel(livingEntity, modelName, nametagName, rideable);
         return customModel.initialized ? customModel : null;
     }
 
@@ -117,6 +126,16 @@ public class CustomModel implements CustomModelInterface {
 
     public static boolean customModelsEnabled() {
         return modelPlugin != ModelPlugin.NONE;
+    }
+
+    /**
+     * Runs an EliteMobs-owned projectile damage event without letting FMM cancel and redirect it
+     * back through its OBB collision path. Other model providers need no special handling.
+     */
+    public static void runProjectileDamageBypass(Runnable damageCall) {
+        if (modelPlugin == ModelPlugin.FREE_MINECRAFT_MODELS)
+            CustomModelFMM.runProjectileDamageBypass(damageCall);
+        else damageCall.run();
     }
 
     @Override
@@ -149,6 +168,12 @@ public class CustomModel implements CustomModelInterface {
             case FREE_MINECRAFT_MODELS -> customModelFMM.setName(nametagName, visible);
             case MODEL_ENGINE -> customModelMEG.setName(nametagName, visible);
         }
+    }
+
+    /** Returns true only when this model provider takes ownership of the entire NPC nameplate. */
+    public boolean setNpcNameLines(java.util.List<String> lines, float scale, double gap) {
+        return modelPlugin == ModelPlugin.FREE_MINECRAFT_MODELS && customModelFMM != null
+                && customModelFMM.setNameLines(lines, scale, gap);
     }
 
     @Override
@@ -201,6 +226,24 @@ public class CustomModel implements CustomModelInterface {
         }
     }
 
+    @Override
+    public boolean bonesRideEntity() {
+        return modelPlugin == ModelPlugin.FREE_MINECRAFT_MODELS && customModelFMM != null
+                && customModelFMM.bonesRideEntity();
+    }
+
+    @Override
+    public Set<UUID> getModelViewers() {
+        return modelPlugin == ModelPlugin.FREE_MINECRAFT_MODELS && customModelFMM != null
+                ? customModelFMM.getModelViewers() : Set.of();
+    }
+
+    /** Lets the model own body/head facing; null releases the previous target. */
+    public boolean setLookTarget(Location target) {
+        return modelPlugin == ModelPlugin.FREE_MINECRAFT_MODELS && customModelFMM != null
+                && customModelFMM.setLookTarget(target);
+    }
+
     public enum ModelPlugin {
         NONE, FREE_MINECRAFT_MODELS, MODEL_ENGINE
     }
@@ -226,6 +269,9 @@ public class CustomModel implements CustomModelInterface {
 
         @EventHandler
         public void onDeathEvent(EliteMobDeathEvent event) {
+            // FMM handles EntityDeathEvent itself. Requesting death first makes FMM remove the
+            // model immediately when it rejects the duplicate. Dragons can die without that event.
+            if (getModelPlugin() == ModelPlugin.FREE_MINECRAFT_MODELS && event.getEntityDeathEvent() != null) return;
             if (event.getEliteEntity() instanceof CustomBossEntity customBossEntity && customBossEntity.getCustomModel() != null)
                 customBossEntity.getCustomModel().playAnimationByName("death");
         }

@@ -4,9 +4,9 @@ import com.magmaguy.elitemobs.api.utils.EliteItemManager;
 import com.magmaguy.elitemobs.config.customitems.CustomItemsConfig;
 import com.magmaguy.elitemobs.config.customitems.CustomItemsConfigFields;
 import com.magmaguy.elitemobs.items.ScalableItemConstructor;
-import com.magmaguy.elitemobs.items.customenchantments.CustomEnchantment;
 import com.magmaguy.elitemobs.items.customenchantments.SoulbindEnchantment;
 import com.magmaguy.elitemobs.items.itemconstructor.ItemConstructor;
+import com.magmaguy.elitemobs.items.itemconstructor.ItemConstructionContext;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
@@ -19,6 +19,12 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 public class CustomItem {
 
@@ -70,29 +76,47 @@ public class CustomItem {
      * @param customItemsConfigFields Config fields upon which the values are based.
      */
     public CustomItem(CustomItemsConfigFields customItemsConfigFields) {
+        this(customItemsConfigFields, null);
+    }
+
+    public CustomItem(CustomItemsConfigFields customItemsConfigFields, ItemConstructionContext construction) {
         this.customItemsConfigFields = customItemsConfigFields;
         this.itemLevel = customItemsConfigFields.getLevel();
-        if (itemLevel == 0)
-            itemLevel = (int) EliteItemManager.getItemLevel(new ItemStack(customItemsConfigFields.getMaterial()));
         this.permission = customItemsConfigFields.getPermission();
-        if (!customItemsConfigFields.isEnabled()) return;
-        if (customItemsConfigFields.getMaterial() == null) return;
-        parseEnchantments();
+        // Premade rewards for newer servers can be disabled with no matching Bukkit material.
+        if (!customItemsConfigFields.isEnabled() || customItemsConfigFields.getMaterial() == null) return;
+        if (construction == null ? isUnavailableWithoutModels(customItemsConfigFields)
+                : !construction.modelsEnabled() && requiresModels(customItemsConfigFields)) return;
+        if (itemLevel == 0 && customItemsConfigFields.getItemType() != ItemType.CLASS_LOOT)
+            itemLevel = (int) EliteItemManager.getItemLevel(new ItemStack(customItemsConfigFields.getMaterial()));
+        if (!parseEnchantments()) return;
         parsePotionEffects();
         parseItemType();
-        parseItemLevel();
-        //give getloot menu items to work with
-        addCustomItem(customItemsConfigFields.getFilename(), this);
-        addCustomItem(this);
-        addTieredLoot(this);
-        if (parseDropWeight()) {
-            //item is weighed and fixed
-            addFixedItem(this);
-            addWeighedFixedItems(this);
-            this.scalability = Scalability.FIXED;
+        if (itemType == ItemType.CLASS_LOOT) {
+            if (customItemsConfigFields.getClassLootFamily() == null) return;
+            scalability = Scalability.SCALABLE;
+            itemLevel = Math.max(1, customItemsConfigFields.getLevel());
+            addCustomItem(customItemsConfigFields.getFilename(), this);
+            addCustomItem(this, construction);
             return;
         }
-        parseScalability();
+        int sampleLevel = itemLevel;
+        ItemStack sample = generateDefaultsItemStack(null, false, null, false, construction);
+        if (sample == null) return;
+        itemLevel = (int) Math.round(EliteItemManager.getItemLevel(sample));
+        if (parseDropWeight()) {
+            scalability = Scalability.FIXED;
+            if (itemType != ItemType.UNIQUE) addFixedItem(this);
+        } else {
+            parseScalability();
+        }
+        addCustomItem(customItemsConfigFields.getFilename(), this);
+        // Reuse only an equivalent deterministic sample; derived levels and random rolls retain
+        // their construction boundary. Each published cache still owns its own mutable stack.
+        ItemStack reusable = sampleLevel == itemLevel && !customItemsConfigFields.isProceduralEnchantments()
+                ? sample : null;
+        appendCachedItemStacks(this, customItemStackList, customItemStackShopList, tieredLoot,
+                weighedFixedItems, construction, reusable);
     }
 
     public static CustomItem getCustomItem(String fileName) {
@@ -102,25 +126,44 @@ public class CustomItem {
         return customItems.get(fileName);
     }
 
+    /** Missing optional FMM content is unavailable, not an invalid loot reference. */
+    public static boolean isUnavailableWithoutModels(String filename) {
+        if (filename == null) return false;
+        String key = filename.endsWith(".yml") ? filename : filename + ".yml";
+        return isUnavailableWithoutModels(CustomItemsConfig.getCustomItems().get(key));
+    }
+
+    private static boolean isUnavailableWithoutModels(CustomItemsConfigFields config) {
+        if (config == null || org.bukkit.Bukkit.getPluginManager().isPluginEnabled("FreeMinecraftModels"))
+            return false;
+        return requiresModels(config);
+    }
+
+    private static boolean requiresModels(CustomItemsConfigFields config) {
+        if (config.getWeaponType() == com.magmaguy.elitemobs.skills.SkillType.STAVES
+                || config.getWeaponType() == com.magmaguy.elitemobs.skills.SkillType.WANDS) return true;
+        return config.getEnchantments().stream().anyMatch(entry -> entry.startsWith("freeminecraftmodels:"));
+    }
+
     private static void addCustomItem(String fileName, CustomItem customItem) {
         customItems.put(fileName, customItem);
     }
 
     // Adds custom items to the list used by the getloot GUI
-    private static void addCustomItem(CustomItem customItem) {
-        customItemStackList.add(customItem.generateDefaultsItemStack(null, false, null));
+    private static void addCustomItem(CustomItem customItem, ItemConstructionContext construction) {
+        ItemStack sample = customItem.generateDefaultsItemStack(null, false, null, false, construction);
+        if (sample == null) return;
+        customItemStackList.add(sample);
         if (isShopExcluded(customItem.getItemType())) return;
-        customItemStackShopList.add(customItem.generateDefaultsItemStack(null, true, null));
-    }
-
-    // Adds weighed static items
-    private static void addWeighedFixedItems(CustomItem customItem) {
-        ItemStack itemStack = customItem.generateDefaultsItemStack(null, false, null);
-        weighedFixedItems.put(itemStack, customItem.getDropWeight());
+        customItemStackShopList.add(customItem.generateDefaultsItemStack(null, true, null, false, construction));
     }
 
     public static void addTieredLoot(CustomItem customItem) {
-        ItemStack itemStack = customItem.generateDefaultsItemStack(null, false, null);
+        addTieredLoot(customItem, null);
+    }
+
+    private static void addTieredLoot(CustomItem customItem, ItemConstructionContext construction) {
+        ItemStack itemStack = customItem.generateDefaultsItemStack(null, false, null, false, construction);
         int itemTier = customItem.getItemLevel();
 
         if (tieredLoot.get(itemTier) == null)
@@ -149,15 +192,145 @@ public class CustomItem {
 
     /**
      * Initializes all config items on startup. Needs to run after the config initialization as it relies on those values.
+     * <p>
+     * FreeMinecraftModels can reload its content at any time, for example when another plugin imports models
+     * while the server starts. Items are only built from a capture taken while FMM is not reloading, and a build
+     * that a reload overtakes is discarded and built again once FMM has finished.
      */
-    public static void initializeCustomItems() {
-        for (CustomItemsConfigFields configFields : CustomItemsConfig.getCustomItems().values())
+    public static void initializeCustomItems(BooleanSupplier cancelled) {
+        List<CustomItemsConfigFields> configs = List.copyOf(CustomItemsConfig.getCustomItems().values());
+        while (true) {
+            awaitModels(cancelled);
+            ItemConstructionContext construction = captureWhileModelsReady(configs, cancelled);
+            // FMM started reloading between the wait and the capture.
+            if (construction == null) continue;
+            buildCustomItems(configs, construction, cancelled);
+            String stale = staleModels(construction, cancelled);
+            if (stale == null) return;
+            Logger.info("FreeMinecraftModels reloaded its content while EliteMobs was building custom items ("
+                    + stale + "); building them again.");
+            clearItemRegistries();
+        }
+    }
+
+    private static void buildCustomItems(List<CustomItemsConfigFields> configs, ItemConstructionContext construction,
+                                         BooleanSupplier cancelled) {
+        for (CustomItemsConfigFields config : configs) {
+            if (cancelled.getAsBoolean()) throw new CancellationException("Item construction cancelled");
             try {
-                new CustomItem(configFields);
-            } catch (Exception ex) {
-                Logger.warn("Failed to generate custom item in file " + configFields.getFilename() + " !");
-                ex.printStackTrace();
+                new CustomItem(config, construction);
+            } catch (Exception exception) {
+                Logger.warn("Failed to generate custom item " + config.getFilename() + ": " + exception.getMessage());
+                exception.printStackTrace();
             }
+        }
+        if (com.magmaguy.elitemobs.config.AdvancedCombatSystemConfig.isEnabled())
+            com.magmaguy.elitemobs.advancedcombat.weapons.AdvancedMagicWeaponItems.register(construction);
+    }
+
+    /** Waits on the initialization worker until FMM is not initializing or reloading its content. */
+    private static void awaitModels(BooleanSupplier cancelled) {
+        boolean announced = false;
+        while (!ItemConstructionContext.modelsReady()) {
+            if (cancelled.getAsBoolean() || com.magmaguy.elitemobs.MetadataHandler.shutdownRequested)
+                throw new CancellationException("Item construction cancelled");
+            if (!announced) {
+                Logger.info("Waiting for FreeMinecraftModels to finish loading its content before building custom items...");
+                announced = true;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new CancellationException("Item construction worker was interrupted");
+            }
+        }
+    }
+
+    /** Null when FMM began reloading before the capture ran on the server thread. */
+    private static ItemConstructionContext captureWhileModelsReady(Collection<CustomItemsConfigFields> configs,
+                                                                   BooleanSupplier cancelled) {
+        var result = new java.util.concurrent.atomic.AtomicReference<ItemConstructionContext>();
+        onServerThread(() -> {
+            if (ItemConstructionContext.modelsReady()) result.set(ItemConstructionContext.capture(configs));
+        }, cancelled);
+        return result.get();
+    }
+
+    /**
+     * Null when the build can be published. Otherwise the reason an FMM reload made it stale; any other change
+     * to the captured dependencies still fails initialization.
+     */
+    private static String staleModels(ItemConstructionContext construction, BooleanSupplier cancelled) {
+        var reason = new java.util.concurrent.atomic.AtomicReference<String>();
+        onServerThread(() -> {
+            if (!ItemConstructionContext.modelsReady()) {
+                reason.set("a reload is in progress");
+                return;
+            }
+            try {
+                construction.requireCurrent();
+            } catch (ConcurrentModificationException stale) {
+                if (!construction.modelsChanged()) throw stale;
+                reason.set(stale.getMessage());
+            }
+        }, cancelled);
+        return reason.get();
+    }
+
+    /** Forgets everything a stale build registered, returning the registries to their empty startup state. */
+    private static void clearItemRegistries() {
+        customItems.clear();
+        customItemStackList.clear();
+        customItemStackShopList.clear();
+        weighedFixedItems.clear();
+        tieredLoot.clear();
+        fixedItems.clear();
+        scalableItems.clear();
+        limitedItems.clear();
+    }
+
+    private static ItemConstructionContext prepareConstruction(Collection<CustomItemsConfigFields> configs,
+                                                               BooleanSupplier cancelled) {
+        var result = new java.util.concurrent.atomic.AtomicReference<ItemConstructionContext>();
+        onServerThread(() -> result.set(ItemConstructionContext.capture(configs)), cancelled);
+        return result.get();
+    }
+
+    /** Only dependency capture and final publication checks cross to the server thread. */
+    private static void onServerThread(Runnable construction, BooleanSupplier cancelled) {
+        Runnable guarded = () -> {
+            if (cancelled.getAsBoolean() || com.magmaguy.elitemobs.MetadataHandler.shutdownRequested)
+                throw new CancellationException("Item construction was cancelled");
+            construction.run();
+        };
+        if (org.bukkit.Bukkit.isPrimaryThread()) {
+            guarded.run();
+            return;
+        }
+        Future<?> pending = org.bukkit.Bukkit.getScheduler().callSyncMethod(
+                com.magmaguy.elitemobs.MetadataHandler.PLUGIN, () -> { guarded.run(); return null; });
+        try {
+            while (true) {
+                if (cancelled.getAsBoolean() || com.magmaguy.elitemobs.MetadataHandler.shutdownRequested)
+                    throw new CancellationException("Item construction was cancelled");
+                try {
+                    pending.get(1, TimeUnit.SECONDS);
+                    return;
+                } catch (TimeoutException waitingForServer) {
+                    // Recheck the owning initialization/rebuild generation while waiting.
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Item construction worker was interrupted");
+        } catch (ExecutionException failed) {
+            if (failed.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (failed.getCause() instanceof Error error) throw error;
+            throw new IllegalStateException("Item construction failed", failed.getCause());
+        } finally {
+            if (!pending.isDone()) pending.cancel(false);
+        }
     }
 
     /**
@@ -167,17 +340,7 @@ public class CustomItem {
      * Call this after all plugins have finished loading to ensure custom skins are applied.
      */
     public static void regenerateCachedItemStacks() {
-        //Rebuilt off the main thread, then swapped in on it.
-        //
-        //Every item here is constructed from scratch, and constructing one rewrites its whole lore,
-        //which recalculates DPS, attack speed and defence. On a server with a few hundred custom
-        //items that added up to enough main-thread time for Paper's watchdog to start dumping
-        //threads mid-startup. The same construction already runs off the main thread when items are
-        //first loaded, so doing it here too is not new ground.
-        //
-        //The caches are populated by that earlier load, so they stay usable throughout: this only
-        //refreshes them with resource-pack models that were not available yet at that point. Worst
-        //case, an item shows its pre-pack appearance for a moment longer.
+        // Keep the old caches usable while detached items are rebuilt by the worker.
         CacheRegenerationLifecycle.Attempt<CustomItem> attempt = cacheRegenerationLifecycle.beginIf(
                 () -> !com.magmaguy.elitemobs.MetadataHandler.shutdownRequested
                         && com.magmaguy.elitemobs.MetadataHandler.PLUGIN != null
@@ -208,6 +371,9 @@ public class CustomItem {
 
     private static void rebuildCachedItemStacks(CacheRegenerationLifecycle.Attempt<CustomItem> attempt) {
         try {
+            ItemConstructionContext construction = prepareConstruction(
+                    attempt.snapshot().stream().map(CustomItem::getCustomItemsConfigFields).toList(),
+                    () -> !cacheRegenerationLifecycle.isCurrent(attempt.generation()));
             ArrayList<ItemStack> rebuiltItemStackList = new ArrayList<>();
             ArrayList<ItemStack> rebuiltItemStackShopList = new ArrayList<>();
             HashMap<Integer, ArrayList<ItemStack>> rebuiltTieredLoot = new HashMap<>();
@@ -219,7 +385,7 @@ public class CustomItem {
                         rebuiltItemStackList,
                         rebuiltItemStackShopList,
                         rebuiltTieredLoot,
-                        rebuiltWeighedFixedItems))
+                        rebuiltWeighedFixedItems, construction))
                     return;
             } catch (Exception exception) {
                 //Existing caches are left alone, so the server keeps the items it already had.
@@ -242,7 +408,7 @@ public class CustomItem {
                                 rebuiltItemStackList,
                                 rebuiltItemStackShopList,
                                 rebuiltTieredLoot,
-                                rebuiltWeighedFixedItems));
+                                rebuiltWeighedFixedItems, construction));
             } catch (RuntimeException exception) {
                 if (cacheRegenerationLifecycle.isCurrent(attempt.generation())
                         && !com.magmaguy.elitemobs.MetadataHandler.shutdownRequested) {
@@ -254,6 +420,12 @@ public class CustomItem {
 
             if (!trackCacheTask(attempt.generation(), scheduledSwap, false))
                 scheduledSwap.cancel();
+        } catch (Exception exception) {
+            if (cacheRegenerationLifecycle.isCurrent(attempt.generation())
+                    && !com.magmaguy.elitemobs.MetadataHandler.shutdownRequested) {
+                Logger.warn("Failed to prepare cached item construction; existing caches were retained.");
+                exception.printStackTrace();
+            }
         } finally {
             clearTrackedCacheTask(attempt.generation(), true);
         }
@@ -263,18 +435,18 @@ public class CustomItem {
                                                  ArrayList<ItemStack> itemStackList,
                                                  ArrayList<ItemStack> itemStackShopList,
                                                  HashMap<Integer, ArrayList<ItemStack>> tieredLootTarget,
-                                                 HashMap<ItemStack, Double> weighedFixedItemsTarget) {
-        // Regenerate all cached ItemStacks with proper skins
-        for (CustomItem customItem : attempt.snapshot())
-            if (!cacheRegenerationLifecycle.runIfCurrent(
-                    attempt.generation(),
-                    () -> appendCachedItemStacks(
-                            customItem,
-                            itemStackList,
-                            itemStackShopList,
-                            tieredLootTarget,
-                            weighedFixedItemsTarget)))
-                return false;
+                                                 HashMap<ItemStack, Double> weighedFixedItemsTarget, ItemConstructionContext construction) {
+        for (CustomItem item : attempt.snapshot()) {
+            if (!cacheRegenerationLifecycle.runIfCurrent(attempt.generation(), () -> {
+                try {
+                    appendCachedItemStacks(item, itemStackList, itemStackShopList,
+                            tieredLootTarget, weighedFixedItemsTarget, construction);
+                } catch (Exception failure) {
+                    throw new IllegalStateException("Failed to rebuild custom item "
+                            + item.getCustomItemsConfigFields().getFilename(), failure);
+                }
+            })) return false;
+        }
 
         return cacheRegenerationLifecycle.isCurrent(attempt.generation());
     }
@@ -283,26 +455,34 @@ public class CustomItem {
                                                ArrayList<ItemStack> itemStackList,
                                                ArrayList<ItemStack> itemStackShopList,
                                                HashMap<Integer, ArrayList<ItemStack>> tieredLootTarget,
-                                               HashMap<ItemStack, Double> weighedFixedItemsTarget) {
+                                               HashMap<ItemStack, Double> weighedFixedItemsTarget, ItemConstructionContext construction) {
+        appendCachedItemStacks(customItem, itemStackList, itemStackShopList, tieredLootTarget,
+                weighedFixedItemsTarget, construction, null);
+    }
+
+    private static void appendCachedItemStacks(CustomItem customItem,
+                                               ArrayList<ItemStack> itemStackList,
+                                               ArrayList<ItemStack> itemStackShopList,
+                                               HashMap<Integer, ArrayList<ItemStack>> tieredLootTarget,
+                                               HashMap<ItemStack, Double> weighedFixedItemsTarget, ItemConstructionContext construction, ItemStack preparedSample) {
         if (customItem.getCustomItemsConfigFields() == null || !customItem.getCustomItemsConfigFields().isEnabled())
             return;
         if (customItem.getCustomItemsConfigFields().getMaterial() == null) return;
 
-        //Built once and copied, rather than built three times. This is the same call with the
-        //same arguments each time and the result is deterministic, so the extra two builds were
-        //producing identical stacks at full price — and that price is high, since constructing
-        //an item rewrites its whole lore, which recalculates DPS, attack speed and defence.
-        //Copies rather than one shared instance, so each list still owns a separate stack the
-        //way it did before.
-        ItemStack defaultsItemStack = customItem.generateDefaultsItemStack(null, false, null);
+        boolean deterministic = !customItem.getCustomItemsConfigFields().isProceduralEnchantments();
+        ItemStack defaultsItemStack = preparedSample != null ? preparedSample
+                : customItem.generateDefaultsItemStack(null, false, null, false, construction);
 
+        if (defaultsItemStack == null) return;
         // Regenerate loot menu items
         itemStackList.add(defaultsItemStack);
+        if (customItem.getItemType() == ItemType.CLASS_LOOT) return;
         if (!isShopExcluded(customItem.getItemType()))
-            itemStackShopList.add(customItem.generateDefaultsItemStack(null, true, null));
+            itemStackShopList.add(customItem.generateDefaultsItemStack(null, true, null, false, construction));
 
         // Regenerate tiered loot
-        ItemStack itemStack = defaultsItemStack.clone();
+        ItemStack itemStack = deterministic ? defaultsItemStack.clone()
+                : customItem.generateDefaultsItemStack(null, false, null, false, construction);
         int itemTier = customItem.getItemLevel();
         if (tieredLootTarget.get(itemTier) == null)
             tieredLootTarget.put(itemTier, new ArrayList<>(Collections.singletonList(itemStack)));
@@ -310,8 +490,10 @@ public class CustomItem {
             tieredLootTarget.get(itemTier).add(itemStack);
 
         // Regenerate weighed fixed items
-        if (customItem.getScalability() == Scalability.FIXED && customItem.getDropWeight() > 0) {
-            ItemStack weighedStack = defaultsItemStack.clone();
+        if (customItem.getItemType() != ItemType.UNIQUE && customItem.getScalability() == Scalability.FIXED
+                && customItem.getDropWeight() > 0) {
+            ItemStack weighedStack = deterministic ? defaultsItemStack.clone()
+                    : customItem.generateDefaultsItemStack(null, false, null, false, construction);
             weighedFixedItemsTarget.put(weighedStack, customItem.getDropWeight());
         }
     }
@@ -320,9 +502,10 @@ public class CustomItem {
                                                ArrayList<ItemStack> rebuiltItemStackList,
                                                ArrayList<ItemStack> rebuiltItemStackShopList,
                                                HashMap<Integer, ArrayList<ItemStack>> rebuiltTieredLoot,
-                                               HashMap<ItemStack, Double> rebuiltWeighedFixedItems) {
+                                               HashMap<ItemStack, Double> rebuiltWeighedFixedItems, ItemConstructionContext construction) {
         try {
             cacheRegenerationLifecycle.runIfCurrent(generation, () -> {
+                construction.requireCurrent();
                 //Refilled in place inside one main-thread task, so no main-thread reader ever observes a partially built cache. The collections are static final and aliased via their getters, so the references themselves must not be swapped.
                 customItemStackList.clear();
                 customItemStackList.addAll(rebuiltItemStackList);
@@ -333,6 +516,8 @@ public class CustomItem {
                 weighedFixedItems.clear();
                 weighedFixedItems.putAll(rebuiltWeighedFixedItems);
             });
+        } catch (Exception exception) {
+            Logger.warn("Failed to publish refreshed item stacks; existing caches were retained: " + exception.getMessage());
         } finally {
             clearTrackedCacheTask(generation, false);
         }
@@ -393,46 +578,54 @@ public class CustomItem {
     }
 
     public Item dropPlayerLoot(Player player, int tier, Location location, EliteEntity eliteEntity) {
-        if (!permission.isEmpty() && !player.hasPermission(permission)) return null;
-        Item loot = null;
+        if (!permission.isEmpty() && (player == null || !player.hasPermission(permission))) return null;
         int itemTier = limitItemLevel(player, tier);
-
-        switch (getScalability()) {
-            case LIMITED:
-                loot = location.getWorld().dropItem(location,
-                        ScalableItemConstructor.constructLimitedItem(itemTier, this, player, eliteEntity));
-                break;
-            case SCALABLE:
-                loot = location.getWorld().dropItem(location,
-                        ScalableItemConstructor.constructScalableItem(itemTier, this, player, eliteEntity));
-                break;
-            case FIXED:
-                loot = location.getWorld().dropItem(location, generateItemStack(itemLevel, player, eliteEntity));
-            default:
-        }
-
-        SoulbindEnchantment.addPhysicalDisplay(loot, player);
-        loot.setCustomName(loot.getItemStack().getItemMeta().getDisplayName());
-        loot.setCustomNameVisible(true);
-
-        return loot;
+        ItemStack itemStack = switch (getScalability()) {
+            case LIMITED -> ScalableItemConstructor.constructLimitedItem(itemTier, this, player, eliteEntity);
+            case SCALABLE -> ScalableItemConstructor.constructScalableItem(itemTier, this, player, eliteEntity);
+            case FIXED -> generateItemStack(itemLevel, player, eliteEntity);
+        };
+        return dropConstructedLoot(itemStack, player, location);
     }
 
     public Item dropPlayerLootExact(Player player, int level, Location location, EliteEntity eliteEntity) {
-        if (!permission.isEmpty() && !player.hasPermission(permission)) return null;
+        if (!permission.isEmpty() && (player == null || !player.hasPermission(permission))) return null;
         ItemStack itemStack = generateItemStackExact(level, player, eliteEntity);
-        if (itemStack == null) return null;
+        return dropConstructedLoot(itemStack, player, location);
+    }
+
+    private Item dropConstructedLoot(ItemStack itemStack, Player player, Location location) {
+        if (itemStack == null || itemStack.getType().isAir() || itemStack.getAmount() <= 0) return null;
         Item loot = location.getWorld().dropItem(location, itemStack);
+        if (player != null) loot.setOwner(player.getUniqueId());
         SoulbindEnchantment.addPhysicalDisplay(loot, player);
         loot.setCustomName(loot.getItemStack().getItemMeta().getDisplayName());
         loot.setCustomNameVisible(true);
         return loot;
     }
 
-    private void parseEnchantments() {
+    private boolean parseEnchantments() {
         for (String string : this.customItemsConfigFields.getEnchantments())
             try {
                 String name = string.split(",")[0];
+                if (name.contains(":") && !name.startsWith("minecraft:")) {
+                    com.magmaguy.magmacore.enchantments.EnchantmentDefinition.requireId(name);
+                    String[] parts = string.split(",", -1);
+                    if (parts.length != 2) throw new IllegalArgumentException("Expected namespaced_id,level");
+                    int sharedLevel = Integer.parseInt(parts[1]);
+                    if (sharedLevel < 1) throw new IllegalArgumentException("Custom levels must be positive");
+                    if (customEnchantments.putIfAbsent(name, sharedLevel) != null)
+                        throw new IllegalArgumentException("Duplicate custom enchantment identity " + name);
+                    continue;
+                }
+                if (java.util.Set.of("multicast", "blast_radius", "ignition", "repair", "unbind", "lucky_source", "enchanted_source", "loud_strikes", "critical_strikes", "drilling", "ice_breaker", "summon_wolf", "summon_merchant", "flamethrower", "lightning", "hunter", "earthquake", "plasma_boots", "grappling_hook", "meteor_shower")
+                        .contains(name.toLowerCase(Locale.ROOT))) {
+                    customItemsConfigFields.setEnabled(false);
+                    Logger.info("Custom item " + customItemsConfigFields.getFilename()
+                            + " disabled: retired custom enchantment format " + name
+                            + ". Author the current namespaced enchantment or consumable role; old formats are not converted.");
+                    return false;
+                }
                 int level = 1;
                 try {
                     level = Integer.parseInt(string.split(",")[1]);
@@ -442,11 +635,6 @@ public class CustomItem {
                     Logger.warn("Reminder - The correct format for these is [enchantmentName],[level]");
                     Logger.warn("The name should follow the API names and the level should be above 0.");
                     Logger.warn("Defaulting " + name + " to level 1.");
-                }
-
-                if (CustomEnchantment.isCustomEnchantment(name)) {
-                    customEnchantments.put(name.toLowerCase(Locale.ROOT), level);
-                    continue;
                 }
 
                 Enchantment enchantment;
@@ -464,11 +652,18 @@ public class CustomItem {
                 enchantments.put(enchantment, level);
 
             } catch (Exception ex) {
+                if (string.contains(":") && !string.startsWith("minecraft:")) {
+                    customItemsConfigFields.setEnabled(false);
+                    Logger.warn("Custom item " + customItemsConfigFields.getFilename()
+                            + " disabled: invalid shared enchantment " + string + ": " + ex.getMessage());
+                    return false;
+                }
                 Logger.warn("Invalid enchantment entry for item " + customItemsConfigFields.getFilename());
                 Logger.warn("[" + string + "] is not a valid entry and will be ignored.");
                 Logger.warn("Reminder - The correct format for these is [enchantmentName],[level]");
                 Logger.warn("The name should follow the API names and the level should be above 0.");
             }
+        return true;
     }
 
     private void parsePotionEffects() {
@@ -484,15 +679,12 @@ public class CustomItem {
     }
 
     private boolean parseDropWeight() {
-        if (this.customItemsConfigFields.getDropWeight() == null) return false;
-        if (this.customItemsConfigFields.getDropWeight().equalsIgnoreCase("dynamic")) return false;
-        try {
-            this.dropWeight = Double.parseDouble(this.customItemsConfigFields.getDropWeight());
-            return true;
-        } catch (Exception e) {
-            Logger.warn("Item " + customItemsConfigFields.getFilename() + " does not have a valid itemWeight.");
-        }
-        return false;
+        String configured = customItemsConfigFields.getDropWeight();
+        if (configured == null || configured.equalsIgnoreCase("dynamic")) return false;
+        dropWeight = Double.parseDouble(configured);
+        if (!Double.isFinite(dropWeight) || dropWeight < 0)
+            throw new IllegalArgumentException("dropWeight must be finite and nonnegative for " + customItemsConfigFields.getFilename());
+        return true;
     }
 
     private void parseScalability() {
@@ -523,23 +715,26 @@ public class CustomItem {
         }
     }
 
-    private void parseItemLevel() {
-        this.itemLevel = (int) Math.round(EliteItemManager.getItemLevel(generateDefaultsItemStack(null, false, null)));
-    }
-
     public ItemStack generateDefaultsItemStack(Player player, boolean showItemWorth, EliteEntity eliteEntity) {
         return generateDefaultsItemStack(player, showItemWorth, eliteEntity, false);
     }
 
     public ItemStack generateDefaultsItemStack(Player player, boolean showItemWorth, EliteEntity eliteEntity, boolean bypass) {
+        return generateDefaultsItemStack(player, showItemWorth, eliteEntity, bypass, null);
+    }
+
+    private ItemStack generateDefaultsItemStack(Player player, boolean showItemWorth, EliteEntity eliteEntity, boolean bypass, ItemConstructionContext construction) {
         if (!bypass && player != null && !permission.isEmpty() && !player.hasPermission(permission)) return null;
+        if (itemType == ItemType.CLASS_LOOT) return generateClassLootItem(itemLevel, player, eliteEntity, construction);
         ItemStack itemStack =
                 ItemConstructor.constructItem(
                         itemLevel,
                         customItemsConfigFields.getName(),
                         customItemsConfigFields.getMaterial(),
-                        getEnchantments(),
-                        getCustomEnchantments(),
+                        com.magmaguy.elitemobs.items.itemconstructor.EnchantmentGenerator.withProceduralEnchantments(
+                                itemLevel, customItemsConfigFields, getEnchantments()),
+                        com.magmaguy.elitemobs.items.itemconstructor.EnchantmentGenerator.withProceduralCustomEnchantments(
+                                itemLevel, customItemsConfigFields, getCustomEnchantments()),
                         getPotionEffects(),
                         customItemsConfigFields.getLore(),
                         eliteEntity,
@@ -549,16 +744,15 @@ public class CustomItem {
                         customItemsConfigFields.getEquipmentModelID(),
                         customItemsConfigFields.isSoulbound(),
                         getCustomItemsConfigFields().getFilename(),
-                        customItemsConfigFields.getScriptedItem()
+                        customItemsConfigFields.getScriptedItem(),
+                        customItemsConfigFields.getWeaponType(),
+                        customItemsConfigFields.getFmmItemModel(), construction
                 );
-        ItemMeta itemMeta = itemStack.getItemMeta();
-        //Adds the filename to the persistent data container, useful for several things but mostly used for tracking quest keys
-//        Objects.requireNonNull(itemMeta).getPersistentDataContainer().set(new NamespacedKey(MetadataHandler.PLUGIN, customItemsConfigFields.getFilename()), PersistentDataType.STRING, customItemsConfigFields.getFilename());
-        itemStack.setItemMeta(itemMeta);
         return itemStack;
     }
 
     public ItemStack generateItemStack(int itemTier, Player player, EliteEntity eliteEntity) {
+        if (itemType == ItemType.CLASS_LOOT) return generateClassLootItem(itemTier, player, eliteEntity);
         ItemStack itemStack = null;
         //This can happen when doing drop tables, the loot is not yet assigned to anyone
         if (player != null)
@@ -577,6 +771,7 @@ public class CustomItem {
     }
 
     public ItemStack generateItemStackExact(int itemTier, Player player, EliteEntity eliteEntity) {
+        if (itemType == ItemType.CLASS_LOOT) return generateClassLootItem(itemTier, player, eliteEntity);
         ItemStack itemStack = null;
         switch (this.scalability) {
             case FIXED:
@@ -589,6 +784,20 @@ public class CustomItem {
                 itemStack = ScalableItemConstructor.constructScalableItem(itemTier, this, player, eliteEntity);
         }
         return itemStack;
+    }
+
+    private ItemStack generateClassLootItem(int level, Player player, EliteEntity entity) {
+        return generateClassLootItem(level, player, entity, null);
+    }
+
+    private ItemStack generateClassLootItem(int level, Player player, EliteEntity entity, ItemConstructionContext construction) {
+        var boss = entity instanceof com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity custom ? custom : null;
+        var difficulty = boss == null ? com.magmaguy.elitemobs.config.ClassLootSettingsConfig.defaultDifficulty()
+                : com.magmaguy.elitemobs.items.ClassLootCoverage.difficulty(boss);
+        var rank = boss == null ? com.magmaguy.elitemobs.config.ClassLootSettingsConfig.Rank.TRASH
+                : com.magmaguy.elitemobs.items.ClassLootCoverage.rank(boss);
+        return com.magmaguy.elitemobs.items.itemconstructor.ClassLootItemConstructor.construct(this,
+                level, difficulty, rank, entity, player, entity == null ? "Elite" : entity.getName(), construction);
     }
 
     public enum ItemType {
@@ -609,7 +818,9 @@ public class CustomItem {
          * can never simply buy it. Useful for items that should feel earned but
          * don't need to be locked to a specific boss.
          */
-        DROPPABLE
+        DROPPABLE,
+        /** Explicit custom-item candidates for a boss's single class-based equipment roll. */
+        CLASS_LOOT
     }
 
     /**
@@ -618,7 +829,7 @@ public class CustomItem {
      * separately in {@link #parseScalability()}.
      */
     private static boolean isShopExcluded(ItemType type) {
-        return type == ItemType.UNIQUE || type == ItemType.DROPPABLE;
+        return type == ItemType.UNIQUE || type == ItemType.DROPPABLE || type == ItemType.CLASS_LOOT;
     }
 
     public enum Scalability {

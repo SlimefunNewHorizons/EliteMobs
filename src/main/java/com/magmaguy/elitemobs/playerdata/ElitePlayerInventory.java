@@ -3,12 +3,13 @@ package com.magmaguy.elitemobs.playerdata;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffect;
 import com.magmaguy.elitemobs.skills.CombatLevelCalculator;
+import com.magmaguy.elitemobs.utils.BossBarUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerLoginEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -42,12 +43,10 @@ public class ElitePlayerInventory {
     }
 
     public static ElitePlayerInventory getPlayer(Player player) {
-        if (player == null) return null;
+        if (player == null || !player.isOnline() || player.hasMetadata("NPC")) return null;
 
         ElitePlayerInventory elitePlayerInventory = playerInventories.get(player.getUniqueId());
-        if (elitePlayerInventory != null) return elitePlayerInventory;
-
-        if (!player.isOnline() || player.hasMetadata("NPC")) return null;
+        if (elitePlayerInventory != null && elitePlayerInventory.player == player) return elitePlayerInventory;
         return new ElitePlayerInventory(player);
     }
 
@@ -57,7 +56,7 @@ public class ElitePlayerInventory {
 
     public static void initialize() {
         for (Player player : Bukkit.getOnlinePlayers())
-            playerInventories.put(player.getUniqueId(), new ElitePlayerInventory(player));
+            getPlayer(player);
     }
 
     public static ItemStack[] getHeldAndEquippedItems(PlayerInventory inventory) {
@@ -89,6 +88,45 @@ public class ElitePlayerInventory {
                 mainhand.getEliteEnchantmentDamage(player.getInventory().getItemInMainHand(), update) +
                 offhand.getEliteEnchantmentDamage(player.getInventory().getItemInOffHand(), update);
         return eliteEnchantmentDamage;
+    }
+
+    /** Sharpness plus Power levels summed across all six slots, as weapon hits count them. */
+    public int getDamageEnchantmentLevels(boolean update) {
+        return helmet.getDamageEnchantmentLevels(player.getInventory().getHelmet(), update) +
+                chestplate.getDamageEnchantmentLevels(player.getInventory().getChestplate(), update) +
+                leggings.getDamageEnchantmentLevels(player.getInventory().getLeggings(), update) +
+                boots.getDamageEnchantmentLevels(player.getInventory().getBoots(), update) +
+                mainhand.getDamageEnchantmentLevels(player.getInventory().getItemInMainHand(), update) +
+                offhand.getDamageEnchantmentLevels(player.getInventory().getItemInOffHand(), update);
+    }
+
+    /** Smite levels summed across all six slots, matching how Sharpness and Power count. */
+    public int getSmiteLevel(boolean update) {
+        return helmet.getDamageUndeadLevel(player.getInventory().getHelmet(), update) +
+                chestplate.getDamageUndeadLevel(player.getInventory().getChestplate(), update) +
+                leggings.getDamageUndeadLevel(player.getInventory().getLeggings(), update) +
+                boots.getDamageUndeadLevel(player.getInventory().getBoots(), update) +
+                mainhand.getDamageUndeadLevel(player.getInventory().getItemInMainHand(), update) +
+                offhand.getDamageUndeadLevel(player.getInventory().getItemInOffHand(), update);
+    }
+
+    /** Bane of Arthropods levels summed across all six slots, matching how Sharpness and Power count. */
+    public int getBaneOfArthropodsLevel(boolean update) {
+        return helmet.getDamageArthropodsLevel(player.getInventory().getHelmet(), update) +
+                chestplate.getDamageArthropodsLevel(player.getInventory().getChestplate(), update) +
+                leggings.getDamageArthropodsLevel(player.getInventory().getLeggings(), update) +
+                boots.getDamageArthropodsLevel(player.getInventory().getBoots(), update) +
+                mainhand.getDamageArthropodsLevel(player.getInventory().getItemInMainHand(), update) +
+                offhand.getDamageArthropodsLevel(player.getInventory().getItemInOffHand(), update);
+    }
+
+    /** Thorns level of each armor piece (helmet, chestplate, leggings, boots); Thorns only works from armor. */
+    public int[] getArmorThornsLevels(boolean update) {
+        return new int[]{
+                helmet.getThornsLevel(player.getInventory().getHelmet(), update),
+                chestplate.getThornsLevel(player.getInventory().getChestplate(), update),
+                leggings.getThornsLevel(player.getInventory().getLeggings(), update),
+                boots.getThornsLevel(player.getInventory().getBoots(), update)};
     }
 
     public double getEliteDefense(boolean update) {
@@ -189,31 +227,14 @@ public class ElitePlayerInventory {
         return Math.min(cap, critChance);
     }
 
-    public double getLightningChance(boolean update) {
-        double lightningChance = mainhand.getLightningChance(player.getInventory().getItemInMainHand(), update);
-        return lightningChance;
-    }
-
     public double getHunterChance(boolean update) {
         double hunterChance = helmet.getHunterChance(player.getInventory().getHelmet(), update) +
                 chestplate.getHunterChance(player.getInventory().getChestplate(), update) +
                 leggings.getHunterChance(player.getInventory().getLeggings(), update) +
-                boots.getHunterChance(player.getInventory().getBoots(), update);
+                boots.getHunterChance(player.getInventory().getBoots(), update) +
+                mainhand.getHunterChance(player.getInventory().getItemInMainHand(), update) +
+                offhand.getHunterChance(player.getInventory().getItemInOffHand(), update);
         return hunterChance;
-    }
-
-    public double getPlasmaBootsLevel(boolean update) {
-        double plasmaBootsLevel = boots.getPlasmaBootsLevel(player.getInventory().getBoots(), update);
-        return plasmaBootsLevel;
-    }
-
-    public double getEarthquakeLevel(boolean update) {
-        //todo: should earthquake really apply for things other than the boots?
-        double earthquakeLevel = helmet.getEarthquakeLevel(player.getInventory().getHelmet(), update) +
-                chestplate.getEarthquakeLevel(player.getInventory().getChestplate(), update) +
-                leggings.getEarthquakeLevel(player.getInventory().getLeggings(), update) +
-                boots.getEarthquakeLevel(player.getInventory().getBoots(), update);
-        return earthquakeLevel;
     }
 
     /**
@@ -256,13 +277,18 @@ public class ElitePlayerInventory {
 
     public static class ElitePlayerInventoryEvents implements Listener {
         @EventHandler
-        public void onPlayerLogin(PlayerLoginEvent event) {
-            playerInventories.put(event.getPlayer().getUniqueId(), new ElitePlayerInventory(event.getPlayer()));
+        public void onPlayerJoin(PlayerJoinEvent event) {
+            getPlayer(event.getPlayer());
         }
 
         @EventHandler
         public void onPlayerLogout(PlayerQuitEvent event) {
-            playerInventories.remove(event.getPlayer().getUniqueId());
+            playerInventories.computeIfPresent(event.getPlayer().getUniqueId(),
+                    (id, inventory) -> inventory.player == event.getPlayer() ? null : inventory);
+            // The per-slot broken-item bars live in BossBarUtil, keyed by UUID; without
+            // this they leak across relogs and their stale entries block the bar from
+            // ever being shown again for that slot.
+            BossBarUtil.clearPlayer(event.getPlayer().getUniqueId());
         }
     }
 }

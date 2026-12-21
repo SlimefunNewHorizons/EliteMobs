@@ -66,14 +66,33 @@ public class SlotMachineGame {
      */
     public static void startGame(Player player, int betAmount) {
         SlotSession session = new SlotSession(player.getUniqueId(), betAmount);
-        activeSessions.put(player.getUniqueId(), session);
+        try {
 
-        String title = GamblingConfig.getSlotsMenuTitle();
-        Inventory inventory = Bukkit.createInventory(player, 36, title);
+            String title = GamblingConfig.getSlotsMenuTitle();
+            Inventory inventory = Bukkit.createInventory(player, 36, title);
+            session.inventory = inventory;
+            activeSessions.put(player.getUniqueId(), session);
 
-        setupInitialDisplay(inventory, session);
-        player.openInventory(inventory);
-        SlotMachineMenuEvents.menus.add(inventory);
+            setupInitialDisplay(inventory, session);
+            SlotMachineMenuEvents.menus.add(inventory);
+            try {
+                player.openInventory(inventory);
+            } finally {
+                if (player.getOpenInventory().getTopInventory() != inventory)
+                    throw new IllegalStateException("Gambling inventory opening was cancelled");
+            }
+        } catch (RuntimeException failure) {
+            activeSessions.remove(session.playerUUID, session);
+            SlotMachineMenuEvents.menus.remove(session.inventory);
+            try {
+                // Setup never reached a playable game. Preserve an already selected outcome if one exists.
+                GamblingEconomyHandler.resolveOutcome(session.playerUUID, session.betAmount);
+            } catch (RuntimeException settlementFailure) {
+                failure.addSuppressed(settlementFailure);
+            }
+            com.magmaguy.magmacore.util.Logger.warn("Could not open gambling game for " + session.playerUUID + ": " + failure);
+            player.sendMessage(com.magmaguy.elitemobs.config.EconomySettingsConfig.getShopTransactionFailedMessage());
+        }
     }
 
     /**
@@ -153,12 +172,9 @@ public class SlotMachineGame {
         payoutLore.add(GamblingConfig.getSlotsPayoutsTitle());
         payoutLore.add("");
         for (Symbol symbol : Symbol.values()) {
-            String rarity = symbol.getChancePercent() >= 20 ? "&7" :
-                           symbol.getChancePercent() >= 10 ? "&e" :
-                           symbol.getChancePercent() >= 5 ? "&6" : "&b";
             String multiplier = String.format("%.1f", symbol.getPayoutMultiplier());
             String twoMatch = String.format("%.2f", symbol.getPayoutMultiplier() * 0.25);
-            payoutLore.add(ChatColorConverter.convert(GamblingConfig.getSlotsPayoutSymbolFormat().replace("$symbol", symbol.displayName).replace("$multiplier", multiplier).replace("$twoMatch", twoMatch)));
+            payoutLore.add(ChatColorConverter.convert(GamblingConfig.getSlotsPayoutSymbolFormat().replace("$symbol", symbol.displayName()).replace("$multiplier", multiplier).replace("$twoMatch", twoMatch)));
         }
         payoutLore.add("");
         payoutLore.add(GamblingConfig.getSlotsChanceRarityNote());
@@ -188,10 +204,22 @@ public class SlotMachineGame {
     private static ItemStack createGreyedSymbol(Symbol symbol) {
         return ItemStackGenerator.generateItemStack(
                 symbol.material,
-                ChatColorConverter.convert("&8" + symbol.displayName.substring(2)), // Remove color code
+                greyed(symbol.displayName()),
                 List.of(),
                 1
         );
+    }
+
+    /**
+     * The name with its first colour code replaced by dark grey. A translated name without a leading colour code is
+     * greyed whole instead of losing its first two characters.
+     */
+    static String greyed(String displayName) {
+        String name = displayName == null ? "" : displayName;
+        if (name.length() >= 2 && (name.charAt(0) == '&' || name.charAt(0) == '\u00A7')
+                && "0123456789abcdefklmnorABCDEFKLMNOR".indexOf(name.charAt(1)) >= 0)
+            name = name.substring(2);
+        return ChatColorConverter.convert("&8" + name);
     }
 
     /**
@@ -216,8 +244,6 @@ public class SlotMachineGame {
 
         // STEP 2: Calculate payout BEFORE animation
         double payout = calculatePayout(results, session.betAmount);
-        session.winAmount = payout;
-        session.playerWon = payout > 0;
 
         // STEP 3: Resolve outcome BEFORE animation (safety-first)
         session.winAmount = GamblingEconomyHandler.resolveOutcome(player.getUniqueId(), payout);
@@ -226,7 +252,7 @@ public class SlotMachineGame {
         disableSpinButton(inventory);
 
         // STEP 5: NOW play the animation (safe to disconnect at any point)
-        playSpinAnimation(player, session, inventory, results, payout);
+        playSpinAnimation(player, session, inventory, results, session.winAmount);
     }
 
     /**
@@ -420,11 +446,11 @@ public class SlotMachineGame {
         if (GamblingEconomyHandler.canAffordBet(player.getUniqueId(), session.betAmount)) {
             ItemStack spinAgainButton = ItemStackGenerator.generateItemStack(
                     Material.LIME_CONCRETE,
-                    ChatColorConverter.convert("&a&lSPIN AGAIN"),
+                    GamblingConfig.getSlotsSpinAgainButtonText(),
                     List.of(
                             "",
-                            ChatColorConverter.convert("&7Click to spin again!"),
-                            ChatColorConverter.convert("&7Bet: &6" + session.betAmount + " " + GamblingConfig.getGamblingCurrencyWord())
+                            GamblingConfig.getSlotsSpinAgainClickLore(),
+                            spinAgainBetLore(session.betAmount)
                     ),
                     1
             );
@@ -432,31 +458,63 @@ public class SlotMachineGame {
         }
     }
 
+    static String spinAgainBetLore(int betAmount) {
+        return ChatColorConverter.convert(GamblingConfig.getSlotsSpinAgainBetLore()
+                .replace("$amount", String.valueOf(betAmount))
+                .replace("$currency", GamblingConfig.getGamblingCurrencyWord()));
+    }
+
     public static void shutdown() {
-        activeSessions.clear();
-        SlotMachineMenuEvents.menus.clear();
+        for (SlotSession session : List.copyOf(activeSessions.values())) {
+            closeSession(session);
+            Player player = Bukkit.getPlayer(session.playerUUID);
+            if (player != null && player.getOpenInventory().getTopInventory() == session.inventory)
+                player.closeInventory();
+        }
+    }
+
+    private static void closeSession(SlotSession session) {
+        if (!activeSessions.remove(session.playerUUID, session)) return;
+        SlotMachineMenuEvents.menus.remove(session.inventory);
+        double payout = 0;
+        try {
+            // An already-selected payout is retained by the economy owner, including rejected credits.
+            GamblingEconomyHandler.resolveOutcome(session.playerUUID, payout);
+        } catch (RuntimeException failure) {
+            com.magmaguy.magmacore.util.Logger.warn("Gambling close could not settle " + session.playerUUID + ": " + failure);
+        }
     }
 
     /**
      * Slot machine symbols with their materials and weights (rarity).
      * Payout is calculated as: TOTAL_WEIGHT / weight (rarer = higher payout)
      */
-    private enum Symbol {
-        CHERRY(Material.SWEET_BERRIES, "&cCherry", 35),      // Most common - 2.86x
-        LEMON(Material.MELON_SLICE, "&eLemon", 28),          // Common - 3.57x
-        ORANGE(Material.PUMPKIN, "&6Orange", 20),            // Uncommon - 5x
-        BELL(Material.BELL, "&eGolden Bell", 10),            // Rare - 10x
-        BAR(Material.IRON_INGOT, "&fSilver Bar", 5),         // Very Rare - 20x
-        SEVEN(Material.DIAMOND, "&b&lLucky 7", 2);           // Legendary - 50x JACKPOT!
+    enum Symbol {
+        CHERRY(Material.SWEET_BERRIES, 35),      // Most common - 2.86x
+        LEMON(Material.MELON_SLICE, 28),         // Common - 3.57x
+        ORANGE(Material.PUMPKIN, 20),            // Uncommon - 5x
+        BELL(Material.BELL, 10),                 // Rare - 10x
+        BAR(Material.IRON_INGOT, 5),             // Very Rare - 20x
+        SEVEN(Material.DIAMOND, 2);              // Legendary - 50x JACKPOT!
 
         private final Material material;
-        private final String displayName;
         private final int weight;
 
-        Symbol(Material material, String displayName, int weight) {
+        Symbol(Material material, int weight) {
             this.material = material;
-            this.displayName = displayName;
             this.weight = weight;
+        }
+
+        /** The colour-converted name from GamblingSettings.yml (slots.symbols), translated on translated servers. */
+        String displayName() {
+            return switch (this) {
+                case CHERRY -> GamblingConfig.getSlotsSymbolCherry();
+                case LEMON -> GamblingConfig.getSlotsSymbolLemon();
+                case ORANGE -> GamblingConfig.getSlotsSymbolOrange();
+                case BELL -> GamblingConfig.getSlotsSymbolBell();
+                case BAR -> GamblingConfig.getSlotsSymbolBar();
+                case SEVEN -> GamblingConfig.getSlotsSymbolSeven();
+            };
         }
 
         /**
@@ -477,7 +535,7 @@ public class SlotMachineGame {
         public ItemStack createItemStack() {
             return ItemStackGenerator.generateItemStack(
                     material,
-                    ChatColorConverter.convert(displayName),
+                    ChatColorConverter.convert(displayName()),
                     List.of(),
                     1
             );
@@ -490,7 +548,6 @@ public class SlotMachineGame {
     private static class SlotSession extends GamblingSession {
         Symbol[] results;
         boolean isSpinning = false;
-        boolean playerWon = false;
         double winAmount = 0;
         boolean gameOver = false;
 
@@ -511,7 +568,7 @@ public class SlotMachineGame {
             if (player == null) return;
 
             SlotSession session = activeSessions.get(player.getUniqueId());
-            if (session == null || session.isSpinning) return;
+            if (session == null || session.inventory != event.getInventory() || session.isSpinning) return;
 
             if (event.getSlot() == SPIN_BUTTON_SLOT && !session.gameOver) {
                 processSpin(player, session, event.getInventory());
@@ -527,7 +584,6 @@ public class SlotMachineGame {
                 session.gameOver = false;
                 session.isSpinning = false;
                 session.results = null;
-                session.playerWon = false;
                 session.winAmount = 0;
                 setupInitialDisplay(event.getInventory(), session);
             }
@@ -535,13 +591,9 @@ public class SlotMachineGame {
 
         @EventHandler
         public void onClose(InventoryCloseEvent event) {
-            if (!menus.remove(event.getInventory())) return;
-            SlotSession session = activeSessions.remove(event.getPlayer().getUniqueId());
-            if (session == null) return;
-            // If player closed without spinning, forfeit the bet
-            if (!session.isSpinning && !session.gameOver) {
-                GamblingEconomyHandler.resolveOutcome(event.getPlayer().getUniqueId(), 0);
-            }
+            if (!menus.contains(event.getInventory())) return;
+            SlotSession session = activeSessions.get(event.getPlayer().getUniqueId());
+            if (session != null && session.inventory == event.getInventory()) closeSession(session);
         }
     }
 }

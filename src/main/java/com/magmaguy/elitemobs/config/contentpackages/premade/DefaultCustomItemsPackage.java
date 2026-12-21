@@ -21,11 +21,6 @@ public class DefaultCustomItemsPackage extends ContentPackagesConfigFields {
                 "dwarven_greed.yml",
                 "elephant_charm.yml",
                 "elite_lucky_ticket.yml",
-                "elite_scrap_huge.yml",
-                "elite_scrap_large.yml",
-                "elite_scrap_medium.yml",
-                "elite_scrap_small.yml",
-                "elite_scrap_tiny.yml",
                 "enchanted_book_arrow_damage.yml",
                 "enchanted_book_arrow_fire.yml",
                 "enchanted_book_arrow_infinite.yml",
@@ -123,7 +118,6 @@ public class DefaultCustomItemsPackage extends ContentPackagesConfigFields {
                 "veterans_sword.yml",
                 "werewolf_bone.yml",
                 "wolfsbane.yml",
-                "xmas_lost_present.yml",
                 "zombie_kings_axe.yml"
         ));
         setName("&2Default EliteMobs Custom Items");

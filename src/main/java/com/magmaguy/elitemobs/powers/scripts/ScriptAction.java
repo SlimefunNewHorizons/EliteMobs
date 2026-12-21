@@ -1,5 +1,7 @@
 package com.magmaguy.elitemobs.powers.scripts;
 
+import com.magmaguy.elitemobs.playerdata.database.PlayerData;
+
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.EliteDamageEvent;
 import com.magmaguy.elitemobs.api.internal.RemovalReason;
@@ -11,17 +13,17 @@ import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.pathfinding.Navigation;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.powers.meta.CustomSummonPower;
 import com.magmaguy.elitemobs.powers.scripts.caching.ScriptActionBlueprint;
 import com.magmaguy.elitemobs.powers.scripts.enums.ActionType;
 import com.magmaguy.elitemobs.powers.scripts.enums.TargetType;
-import com.magmaguy.magmacore.scripting.zones.Shape;
+import com.magmaguy.elitemobs.utils.BossBarOrderManager;
+import com.magmaguy.elitemobs.utils.GameClock;
 import com.magmaguy.magmacore.util.AttributeManager;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.*;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
@@ -46,6 +48,15 @@ public class ScriptAction {
     private static final int DEFAULT_BOSS_BAR_DURATION_TICKS = 100;
 
     /**
+     * Hard limit on how long any script action may keep running after its boss dies: death scripts,
+     * their RUN_SCRIPT chains and repeats, and waited actions queued before the death. The longest
+     * shipped post-death sequence is The Steamworks' 2-minute slow-fall barrier (2,460 ticks).
+     */
+    public static final int MAX_POST_DEATH_TICKS = 3600;
+    // One warning per action definition, so a boss that dies often does not flood the console.
+    private static final Set<String> postDeathCapWarnings = ConcurrentHashMap.newKeySet();
+
+    /**
      * A thread-safe set of player UUIDs who are currently invulnerable due to scripts.
      */
     @Getter
@@ -61,6 +72,10 @@ public class ScriptAction {
     private final ScriptRuntimeOwner runtimeOwner;
     private final ScriptTargets finalScriptTargets;
     private final ScriptWorldActionExecutor worldActions;
+    private final Set<ScheduledAction> scheduledActions = new HashSet<>();
+    private boolean closed;
+    private boolean finishDeathActions;
+    private long ownerDeathTick = -1L;
 
     /**
      * Constructs a new ScriptAction with the given blueprint, script map, and elite script.
@@ -135,18 +150,20 @@ public class ScriptAction {
      * @param scriptActionData The data for the script action.
      */
     private void scriptTask(ScriptActionData scriptActionData) {
+        if (powerSuppressed(scriptActionData)) return;
         scriptTargets.cacheTargets(scriptActionData);
         if (finalScriptTargets != null) {
             finalScriptTargets.cacheTargets(scriptActionData);
         }
 
         if (blueprint.getWait().getValue() > 0) {
-            new BukkitRunnable() {
+            new ScheduledAction(scriptActionData) {
                 @Override
-                public void run() {
+                protected void runAction() {
+                    cancel();
                     runScriptTask(scriptActionData);
                 }
-            }.runTaskLater(MetadataHandler.PLUGIN, blueprint.getWait().getValue());
+            }.schedule(blueprint.getWait().getValue(), 1L);
         } else {
             runScriptTask(scriptActionData);
         }
@@ -158,17 +175,28 @@ public class ScriptAction {
      * @param scriptActionData The data for the script action.
      */
     private void runScriptTask(ScriptActionData scriptActionData) {
+        if (powerSuppressed(scriptActionData)) return;
         if (blueprint.getRepeatEvery().getValue() > 0) {
             // If it's a repeating task, schedule it accordingly.
-            new BukkitRunnable() {
+            new ScheduledAction(scriptActionData) {
                 int counter = 0;
 
                 @Override
-                public void run() {
+                protected void runAction() {
                     counter++;
 
+                    if (blueprint.getTimes().getValue() > 0 && counter > blueprint.getTimes().getValue()) {
+                        cancel();
+                        return;
+                    }
+
+                    if (blueprint.getTimes().getValue() < 0 && !scriptActionData.getEliteEntity().isValid()) {
+                        cancel();
+                        return;
+                    }
+
                     //Cancel if the entity's world is no longer loaded (e.g. world/chunk unloaded)
-                    Location entityLocation = scriptActionData.getEliteEntity().getLocation();
+                    Location entityLocation = scriptActionData.bossLocation();
                     if (entityLocation == null || entityLocation.getWorld() == null) {
                         cancel();
                         return;
@@ -194,19 +222,9 @@ public class ScriptAction {
                         return;
                     }
 
-                    if (blueprint.getTimes().getValue() > 0 && counter > blueprint.getTimes().getValue()) {
-                        cancel();
-                        return;
-                    }
-
-                    if (blueprint.getTimes().getValue() < 0 && !scriptActionData.getEliteEntity().isValid()) {
-                        cancel();
-                        return;
-                    }
-
                     runActions(scriptActionData);
                 }
-            }.runTaskTimer(MetadataHandler.PLUGIN, 0, blueprint.getRepeatEvery().getValue());
+            }.schedule(0, blueprint.getRepeatEvery().getValue());
         } else {
             if (blueprint.getConditionsBlueprint() != null
                     && !scriptConditions.meetsActionConditions(scriptActionData)) {
@@ -216,25 +234,10 @@ public class ScriptAction {
         }
     }
 
-    // Returns true if this action targets a zone whose shape origin has lost its
-    // world reference, meaning the task should cancel rather than keep ticking
-    // and spamming "World is null in filterBy*" warnings.
-    private boolean zoneOriginWorldLost(ScriptActionData scriptActionData) {
-        TargetType targetType = blueprint.getScriptTargets().getTargetType();
-        ScriptActionData dataForShapes;
-        switch (targetType) {
-            case ZONE_FULL, ZONE_BORDER -> dataForShapes = scriptActionData;
-            case INHERIT_SCRIPT_ZONE_FULL, INHERIT_SCRIPT_ZONE_BORDER ->
-                    dataForShapes = scriptActionData.getInheritedScriptActionData();
-            default -> { return false; }
-        }
-        ScriptZone scriptZone = scriptActionData.getScriptZone();
-        if (scriptZone == null || !scriptZone.isValid() || dataForShapes == null) return false;
-        for (Shape shape : scriptZone.generateShapes(dataForShapes, false)) {
-            Location center = shape.getCenter();
-            if (center == null || center.getWorld() == null) return true;
-        }
-        return false;
+    private boolean zoneOriginWorldLost(ScriptActionData data) {
+        if (!blueprint.getScriptTargets().isZoneTarget()) return false;
+        ScriptActionData zoneData = scriptTargets.resolveZoneData(data);
+        return zoneData.getScriptZone().originWorldLost(zoneData);
     }
 
     /**
@@ -243,6 +246,7 @@ public class ScriptAction {
      * @param scriptActionData The data for the current action.
      */
     private void runActions(ScriptActionData scriptActionData) {
+        if (powerSuppressed(scriptActionData)) return;
         if (blueprint.getActionType() == null) {
             Logger.warn("Failed to determine action type in script '"
                     + blueprint.getScriptName() + "' for file '" + blueprint.getScriptFilename() + "'");
@@ -282,7 +286,7 @@ public class ScriptAction {
             case SUMMON_ENTITY -> runSummonEntity(scriptActionData);
             case NAVIGATE -> runNavigate(scriptActionData);
             case SCALE -> runScale(scriptActionData);
-            case SET_FACING -> setFacing(scriptActionData);
+            case SET_FACING, SET_MATCH_FACING -> setFacing(scriptActionData);
             case HEAL -> runHeal(scriptActionData);
             case REMOVE_ELITE -> runRemoveElite(scriptActionData);
             default -> Logger.warn("Unknown action type '"
@@ -295,6 +299,125 @@ public class ScriptAction {
         }
     }
 
+    private boolean powerSuppressed(ScriptActionData scriptActionData) {
+        return scriptActionData == null
+                || scriptActionData.getEliteEntity() == null
+                || (closed && !canFinishAfterDeath(scriptActionData))
+                || scriptActionData.getEliteEntity().getPowerSuppression().isSuppressed();
+    }
+
+    /**
+     * After a death, death scripts may finish their finite chains, and a non-repeating action that was
+     * already waiting may still run, as it did before 10.9.5. Content such as The Quarry summons the boss
+     * that opens the next room from a waited action, so dropping it at death softlocked the dungeon.
+     * Nothing runs past {@link #MAX_POST_DEATH_TICKS}.
+     */
+    private boolean canFinishAfterDeath(ScriptActionData data) {
+        if (!finishDeathActions || data == null) return false;
+        boolean repeats = blueprint.getRepeatEvery().getValue() > 0;
+        boolean admitted = data.originatesFromDeath() || (data.queuedBeforeOwnerDeath() && !repeats);
+        if (!admitted || data.repeatsActionInChain() || !sourceWorldIsLoaded(data)
+                || (repeats && blueprint.getTimes().getValue() <= 0)) return false;
+        if (!postDeathWindowExpired()) return true;
+        warnPostDeathCap();
+        return false;
+    }
+
+    private boolean postDeathWindowExpired() {
+        if (ownerDeathTick < 0) return false;
+        long elapsed = GameClock.getCurrentTick() - ownerDeathTick;
+        // A negative span means the clock restarted with the plugin; nothing from before may continue.
+        return elapsed < 0 || elapsed >= MAX_POST_DEATH_TICKS;
+    }
+
+    private void warnPostDeathCap() {
+        String key = blueprint.getScriptFilename() + "|" + blueprint.getScriptName() + "|" + blueprint.getActionType();
+        if (!postDeathCapWarnings.add(key)) return;
+        Logger.warn("Stopped action " + blueprint.getActionType() + " in script '" + blueprint.getScriptName()
+                + "' of '" + blueprint.getScriptFilename() + "' because its boss died more than "
+                + MAX_POST_DEATH_TICKS + " ticks ago. Actions may run for at most " + MAX_POST_DEATH_TICKS
+                + " ticks after their boss dies. This warning is shown once per action.");
+    }
+
+    private boolean sourceWorldIsLoaded(ScriptActionData data) {
+        Location location = data.bossLocation();
+        return location != null && location.getWorld() != null
+                && Bukkit.getWorld(location.getWorld().getUID()) != null;
+    }
+
+    /** Marks a pending invocation that outlives the death and pins where the boss died for its targets. */
+    private void keepThroughDeath(ScriptActionData data) {
+        if (data == null || data.getEliteEntity() == null) return;
+        boolean queuedBeforeDeath = !data.originatesFromDeath() && blueprint.getRepeatEvery().getValue() <= 0;
+        data.survivedOwnerDeath(data.getEliteEntity().getLocation(), queuedBeforeDeath);
+    }
+
+    /** Landing callbacks still belong to the action that launched them, even after its owner resumes. */
+    boolean canRunContinuation(ScriptActionData data) {
+        return !powerSuppressed(data);
+    }
+
+    /**
+     * A phase switch keeps the logical boss alive, so entity validity cannot own these callbacks.
+     * Cancel them with this action; temporary-state restoration tasks retain their existing lifetime.
+     * On death, work admitted by {@link #canFinishAfterDeath} keeps running inside the post-death window.
+     */
+    void close(boolean finishDeathActions) {
+        boolean firstDeathClose = finishDeathActions && !closed;
+        this.finishDeathActions = finishDeathActions && (!closed || this.finishDeathActions);
+        closed = true;
+        if (firstDeathClose) ownerDeathTick = GameClock.getCurrentTick();
+        for (ScheduledAction action : new ArrayList<>(scheduledActions)) {
+            if (this.finishDeathActions) keepThroughDeath(action.data);
+            if (!canFinishAfterDeath(action.data)) action.cancel();
+        }
+    }
+
+    private abstract class ScheduledAction extends BukkitRunnable {
+        private final ScriptActionData data;
+
+        private ScheduledAction(ScriptActionData data) {
+            this.data = data;
+        }
+
+        final void schedule(long delay, long period) {
+            if (closed && !canFinishAfterDeath(data)) return;
+            scheduledActions.add(this);
+            try {
+                runTaskTimer(MetadataHandler.PLUGIN, delay, period);
+            } catch (RuntimeException | Error failure) {
+                scheduledActions.remove(this);
+                throw failure;
+            }
+        }
+
+        @Override
+        public final void run() {
+            if (closed && !canFinishAfterDeath(data)) {
+                cancel();
+                return;
+            }
+            if (powerSuppressed(data)) return;
+            try {
+                runAction();
+            } catch (RuntimeException | Error failure) {
+                cancel();
+                throw failure;
+            }
+        }
+
+        protected abstract void runAction();
+
+        @Override
+        public synchronized void cancel() throws IllegalStateException {
+            try {
+                super.cancel();
+            } finally {
+                scheduledActions.remove(this);
+            }
+        }
+    }
+
     /**
      * Retrieves and validates the target living entities based on the script conditions.
      *
@@ -303,11 +426,26 @@ public class ScriptAction {
      */
     protected Collection<LivingEntity> getTargets(ScriptActionData scriptActionData) {
         Collection<LivingEntity> livingTargets = scriptConditions.validateEntities(scriptActionData, scriptTargets.getTargetEntities(scriptActionData));
-        scriptTargets.setAnonymousTargets(new ArrayList<>(livingTargets));
+        if (closed) livingTargets = withoutDeadBoss(livingTargets, scriptActionData);
+        scriptTargets.setAnonymousTargets(new ArrayList<>(livingTargets), scriptActionData);
         if (blueprint.isDebug()) {
             livingTargets.forEach(livingTarget -> Logger.showLocation(livingTarget.getLocation()));
         }
         return livingTargets;
+    }
+
+    /**
+     * Effects aimed at the boss itself are skipped once it is dead. Location-based actions still use its
+     * body's position, and SET_WEATHER only reads the target's world, so it keeps the body.
+     */
+    private Collection<LivingEntity> withoutDeadBoss(Collection<LivingEntity> targets, ScriptActionData data) {
+        if (blueprint.getActionType() == ActionType.SET_WEATHER || data.getEliteEntity() == null) return targets;
+        LivingEntity body = data.getEliteEntity().getUnsyncedLivingEntity();
+        if (body == null || body.isValid()) return targets;
+        UUID bodyId = body.getUniqueId();
+        List<LivingEntity> remaining = new ArrayList<>(targets);
+        remaining.removeIf(target -> target == body || target.getUniqueId().equals(bodyId));
+        return remaining;
     }
 
     /**
@@ -318,7 +456,7 @@ public class ScriptAction {
      */
     protected Collection<Location> getLocationTargets(ScriptActionData scriptActionData) {
         Collection<Location> locationTargets = scriptConditions.validateLocations(scriptActionData, scriptTargets.getTargetLocations(scriptActionData));
-        scriptTargets.setAnonymousTargets(new ArrayList<>(locationTargets));
+        scriptTargets.setAnonymousTargets(new ArrayList<>(locationTargets), scriptActionData);
         if (blueprint.isDebug()) {
             locationTargets.forEach(Logger::showLocation);
         }
@@ -336,7 +474,7 @@ public class ScriptAction {
             return Collections.emptyList();
         }
         Collection<Location> locationTargets = scriptConditions.validateLocations(scriptActionData, finalScriptTargets.getTargetLocations(scriptActionData));
-        finalScriptTargets.setAnonymousTargets(new ArrayList<>(locationTargets));
+        finalScriptTargets.setAnonymousTargets(new ArrayList<>(locationTargets), scriptActionData);
         if (blueprint.isDebug()) {
             locationTargets.forEach(Logger::showLocation);
         }
@@ -369,12 +507,13 @@ public class ScriptAction {
 
         targets.forEach(target -> {
             try {
-                MatchInstance.MatchInstanceEvents.teleportBypass = true;
-                target.teleport(destination);
+                if (target instanceof Player player && PlayerData.getMatchInstance(player) != null) {
+                    if (com.magmaguy.elitemobs.instanced.InstanceEffectPolicy.canAffect(scriptActionData.getEliteEntity(), player))
+                        com.magmaguy.elitemobs.instanced.InstancePlayerMovement.teleportForMatch(
+                                player, destination, PlayerData.getMatchInstance(player), false);
+                } else target.teleport(destination);
             } catch (Exception e) {
                 Logger.warn("Failed to teleport entity '" + target.getName() + "' in script '" + blueprint.getScriptName() + "': " + e.getMessage());
-            } finally {
-                MatchInstance.MatchInstanceEvents.teleportBypass = false;
             }
         });
     }
@@ -423,7 +562,7 @@ public class ScriptAction {
         String message = ChatColorConverter.convert(parsePlaceholders(scriptActionData, blueprint.getSValue()));
         getTargets(scriptActionData).forEach(target -> {
             if (target instanceof Player player) {
-                player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(message));
+                ActionBarCompositor.show(player, ActionBarCompositor.Source.SCRIPT, message);
             } else {
                 Logger.warn("ACTION_BAR_MESSAGE actions must target players! Problematic script: '" + blueprint.getScriptName() + "' in file '" + blueprint.getScriptFilename() + "'");
             }
@@ -442,19 +581,22 @@ public class ScriptAction {
         }
         String message = ChatColorConverter.convert(parsePlaceholders(scriptActionData, blueprint.getSValue()));
         BossBar bossBar = Bukkit.createBossBar(message, blueprint.getBarColor(), blueprint.getBarStyle());
-        boolean hasViewer = false;
+        Set<Player> viewers = new HashSet<>();
         for (LivingEntity target : getTargets(scriptActionData)) {
             if (target instanceof Player player) {
-                bossBar.addPlayer(player);
-                hasViewer = true;
+                BossBarOrderManager.show(player, bossBar);
+                viewers.add(player);
             } else {
                 Logger.warn("BOSS_BAR_MESSAGE actions must target players! Problematic script: '" + blueprint.getScriptName() + "' in file '" + blueprint.getScriptFilename() + "'");
             }
         }
-        if (hasViewer) {
+        if (!viewers.isEmpty()) {
             int configuredDuration = blueprint.getDuration().getValue();
             int duration = configuredDuration > 0 ? configuredDuration : DEFAULT_BOSS_BAR_DURATION_TICKS;
-            Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, bossBar::removeAll, duration);
+            Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, () -> {
+                viewers.forEach(player -> BossBarOrderManager.hide(player, bossBar));
+                bossBar.removeAll();
+            }, duration);
         }
     }
 
@@ -466,7 +608,7 @@ public class ScriptAction {
     private void runPotionEffect(ScriptActionData scriptActionData) {
         PotionEffect effect = new PotionEffect(blueprint.getPotionEffectType(), blueprint.getDuration().getValue(), blueprint.getAmplifier().getValue());
         getTargets(scriptActionData).forEach(target -> {
-            if (target.isValid()) {
+            if (com.magmaguy.elitemobs.instanced.InstanceEffectPolicy.canAffect(scriptActionData.getEliteEntity(), target)) {
                 target.addPotionEffect(effect);
             }
         });
@@ -511,12 +653,14 @@ public class ScriptAction {
      */
     public static void shutdown() {
         TimedScriptStateManager.shutdown();
+        // Permanent script invulnerability is untracked, so nothing above restored it.
         invulnerablePlayers.forEach(uuid -> {
             Player player = Bukkit.getPlayer(uuid);
             if (player != null) player.setInvulnerable(false);
         });
         invulnerablePlayers.clear();
         scriptDamageDepth.remove();
+        postDeathCapWarnings.clear();
     }
 
     /**
@@ -575,7 +719,9 @@ public class ScriptAction {
      */
     private void runSetOnFire(ScriptActionData scriptActionData) {
         int duration = blueprint.getDuration().getValue();
-        getTargets(scriptActionData).forEach(target -> target.setFireTicks(duration));
+        getTargets(scriptActionData).stream()
+                .filter(target -> com.magmaguy.elitemobs.instanced.InstanceEffectPolicy.canAffect(scriptActionData.getEliteEntity(), target))
+                .forEach(target -> target.setFireTicks(duration));
     }
 
     /**
@@ -585,7 +731,9 @@ public class ScriptAction {
      */
     private void runVisualFreeze(ScriptActionData scriptActionData) {
         int freezeTicks = blueprint.getAmount().getValue().intValue();
-        getTargets(scriptActionData).forEach(target -> target.setFreezeTicks(target.getFreezeTicks() + freezeTicks));
+        getTargets(scriptActionData).stream()
+                .filter(target -> com.magmaguy.elitemobs.instanced.InstanceEffectPolicy.canAffect(scriptActionData.getEliteEntity(), target))
+                .forEach(target -> target.setFreezeTicks(target.getFreezeTicks() + freezeTicks));
     }
 
     /**
@@ -651,6 +799,8 @@ public class ScriptAction {
      */
     private String parsePlaceholders(ScriptActionData scriptActionData, String template) {
         if (template == null || template.isEmpty()) return template;
+        // Every placeholder starts with '$'; without one the replacements below change nothing.
+        if (template.indexOf('$') < 0) return template;
 
         EliteEntity eliteEntity = scriptActionData.getEliteEntity();
         LivingEntity directTarget = scriptActionData.getDirectTarget();
@@ -688,7 +838,7 @@ public class ScriptAction {
      */
     private void runPlayAnimation(ScriptActionData scriptActionData) {
         getTargets(scriptActionData).forEach(target -> {
-            EliteEntity eliteEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity eliteEntity = scriptActionData.eliteOf(target);
             if (eliteEntity instanceof CustomBossEntity customBossEntity && customBossEntity.getCustomModel() != null) {
                 customBossEntity.getCustomModel().playAnimationByName(blueprint.getSValue());
             }
@@ -836,7 +986,7 @@ public class ScriptAction {
         int duration = blueprint.getDuration().getValue();
 
         targets.forEach(target -> {
-            EliteEntity eliteEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity eliteEntity = scriptActionData.eliteOf(target);
             if (eliteEntity instanceof CustomBossEntity customBossEntity) {
                 Navigation.navigateTo(customBossEntity, speed, destination, avoidObstacles, duration);
             }
@@ -864,7 +1014,7 @@ public class ScriptAction {
 
     private void setFacing(ScriptActionData scriptActionData) {
         Vector direction = blueprint.getScriptRelativeVectorBlueprint() != null
-                ? new ScriptRelativeVector(blueprint.getScriptRelativeVectorBlueprint(), runtimeOwner, scriptActionData.getEliteEntity().getLocation()).getVector(scriptActionData)
+                ? new ScriptRelativeVector(blueprint.getScriptRelativeVectorBlueprint(), runtimeOwner, scriptActionData.bossLocation()).getVector(scriptActionData)
                 : blueprint.getVValue();
 
         if (direction == null) {
@@ -872,10 +1022,19 @@ public class ScriptAction {
             return;
         }
 
+        boolean matchOnly = blueprint.getActionType() == ActionType.SET_MATCH_FACING;
         getTargets(scriptActionData).forEach(target -> {
             Location location = target.getLocation();
-            location.setDirection(direction);
-            target.teleport(location);
+            if (matchOnly) {
+                if (target instanceof Player player && runtimeOwner instanceof EliteScript script
+                        && script.getOwnerEntity() == scriptActionData.getEliteEntity()
+                        && direction.lengthSquared() > 0 && Double.isFinite(direction.lengthSquared()))
+                    com.magmaguy.elitemobs.instanced.InstancePlayerMovement.teleportFromScript(
+                            script, player, location.setDirection(direction));
+            } else {
+                location.setDirection(direction);
+                target.teleport(location);
+            }
         });
     }
 
@@ -883,7 +1042,7 @@ public class ScriptAction {
     private void runHeal(ScriptActionData scriptActionData) {
         double healAmount = blueprint.getAmount().getValue();
         getTargets(scriptActionData).forEach(target -> {
-            EliteEntity eliteEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity eliteEntity = scriptActionData.eliteOf(target);
             if (eliteEntity != null) {
                 // your existing Elite‐only heal
                 eliteEntity.heal(healAmount);
@@ -898,7 +1057,7 @@ public class ScriptAction {
 
     private void runRemoveElite(ScriptActionData scriptActionData) {
         getTargets(scriptActionData).forEach(target -> {
-            EliteEntity eliteEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity eliteEntity = scriptActionData.eliteOf(target);
             if (eliteEntity != null) {
                 eliteEntity.remove(RemovalReason.OTHER);
             }
