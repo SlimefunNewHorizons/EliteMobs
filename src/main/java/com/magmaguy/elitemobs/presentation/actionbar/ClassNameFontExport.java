@@ -123,7 +123,7 @@ public final class ClassNameFontExport {
     /** What a cut font was built from: this jar's font and these characters. Kept beside the pack. */
     public static String key(String jarChecksum, Set<Integer> codePoints) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
             digest.update((GENERATION + "\n" + jarChecksum + "\n").getBytes(StandardCharsets.UTF_8));
             for (int point : new TreeSet<>(codePoints))
                 digest.update((Integer.toHexString(point) + " ").getBytes(StandardCharsets.UTF_8));
