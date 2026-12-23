@@ -14,7 +14,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
@@ -110,7 +109,7 @@ public class ConfigurationExporter {
      */
     private static String calculateJarResourceChecksum() {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
             URL resourceUrl = MetadataHandler.PLUGIN.getClass().getClassLoader().getResource(RSP_RESOURCE_PATH);
 
             if (resourceUrl == null) {
@@ -215,20 +214,8 @@ public class ConfigurationExporter {
         }
     }
 
-    public static byte[] sha1CodeByteArray(File file) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-1");
-        try (InputStream fileInputStream = Files.newInputStream(file.toPath());
-             DigestInputStream digestInputStream = new DigestInputStream(fileInputStream, digest)) {
-            byte[] bytes = new byte[8192];
-            while (digestInputStream.read(bytes) != -1) {
-                // Reading through DigestInputStream updates the digest.
-            }
-        }
-        return digest.digest();
-    }
-
     static String calculateDirectoryChecksum(Path resourcePath) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-1");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
         List<Path> files;
         try (Stream<Path> paths = Files.walk(resourcePath)) {
             files = paths
