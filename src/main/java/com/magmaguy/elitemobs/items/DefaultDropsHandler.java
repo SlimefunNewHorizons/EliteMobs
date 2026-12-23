@@ -46,7 +46,7 @@ public class DefaultDropsHandler implements Listener {
                         itemIsWorn = true;
 
                 if (!itemIsWorn)
-                    for (int i = 0; i < mobLevel * 0.1 * ItemSettingsConfig.getDefaultLootMultiplier(); i++)
+                    for (double i = 0; i < mobLevel * 0.1 * ItemSettingsConfig.getDefaultLootMultiplier(); i++)
                         event.getEntity().getLocation().getWorld().dropItem(event.getEntity().getLocation(), itemStack);
 
             }

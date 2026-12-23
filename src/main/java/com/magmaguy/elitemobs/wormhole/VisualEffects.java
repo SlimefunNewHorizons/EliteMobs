@@ -127,7 +127,7 @@ public class VisualEffects {
     }
 
     private void cacheRotations() {
-        double rotationPointCount = 100;
+        int rotationPointCount = 100;
         for (int i = 0; i < rotationPointCount; i++) {
             double rotation = (Math.PI * 2) / rotationPointCount * i;
             List<Vector> vectors = new ArrayList<>();

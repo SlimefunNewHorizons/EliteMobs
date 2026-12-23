@@ -168,7 +168,10 @@ public class ConfigurationExporter {
                         String relativePath = entryName.substring(resourcePath.length() + 1);
                         if (relativePath.isEmpty() || ClassNameFontExport.owns(relativePath)) continue;
 
-                        Path targetFile = targetPath.resolve(relativePath);
+                        Path root = targetPath.toAbsolutePath().normalize();
+                        Path targetFile = root.resolve(relativePath).normalize();
+                        if (!targetFile.startsWith(root))
+                            throw new IOException("Resource entry escapes the target folder: " + entryName);
 
                         if (entry.isDirectory()) {
                             Files.createDirectories(targetFile);
