@@ -1,21 +1,26 @@
 package com.magmaguy.elitemobs.items;
 
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
+import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.items.itemconstructor.ItemConstructionContext;
 import com.magmaguy.elitemobs.api.utils.EliteItemManager;
 import com.magmaguy.elitemobs.config.EconomySettingsConfig;
 import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.enchantments.EnchantmentsConfig;
 import com.magmaguy.elitemobs.config.enchantments.premade.SoulbindConfig;
 import com.magmaguy.elitemobs.config.potioneffects.PotionEffectsConfig;
-import com.magmaguy.elitemobs.items.customenchantments.CustomEnchantment;
 import com.magmaguy.elitemobs.items.customenchantments.SoulbindEnchantment;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffect;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffectContainer;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
+import com.magmaguy.magmacore.enchantments.EnchantmentDefinitions;
+import com.magmaguy.magmacore.enchantments.EnchantmentItemProfile;
+import com.magmaguy.magmacore.enchantments.EnchantmentItems;
+import com.magmaguy.magmacore.enchantments.ItemSets;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Round;
 import lombok.Getter;
 import org.bukkit.ChatColor;
-import org.bukkit.Material;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
@@ -29,11 +34,12 @@ import java.util.Locale;
 
 public class EliteItemLore {
 
+    private static final EnchantmentItems ENCHANTMENT_PRESENTATION =
+            new EnchantmentItems(EnchantmentDefinitions::resolve, EnchantmentItemProfile::vanilla);
+
     private final List<String> vanillaEnchantmentsLore = new ArrayList<>();
     private final HashMap<Enchantment, Integer> eliteVanillaEnchantments = new HashMap<>();
     private final ArrayList<String> eliteVanillaEnchantmentsLore = new ArrayList<>();
-    private final HashMap<CustomEnchantment, Integer> customEnchantments = new HashMap<>();
-    private final ArrayList<String> customEnchantmentLore = new ArrayList<>();
     private final List<String> potionListLore = new ArrayList<>();
     @Getter
     private ItemStack itemStack;
@@ -47,33 +53,43 @@ public class EliteItemLore {
     private Player soulboundPlayer = null;
     private List<String> customLore = new ArrayList<>();
     private int prestigeLevel = 0;
-    private int enchantmentCount = 0;
     private List<String> thirdPartyLore = null;
+    private boolean hasCustomEnchantments;
+    private boolean magicWeapon;
+    private int customEnchantmentsPosition = -1;
+    private List<String> itemSetLore = List.of();
+    private boolean itemSetPlaced;
 
     public EliteItemLore(ItemStack itemStack, boolean showItemWorth) {
-        initialize(itemStack, showItemWorth);
+        this(itemStack, showItemWorth, false);
     }
 
     public EliteItemLore(ItemStack itemStack, boolean showItemWorth, boolean isNewItem) {
-        if (isNewItem
-                && itemStack.hasItemMeta()
-                && itemStack.getItemMeta().hasLore()
-                && itemStack.getItemMeta().getLore() != null
-                && !itemStack.getItemMeta().getLore().isEmpty()) {
-            thirdPartyLore = itemStack.getItemMeta().getLore();
-        }
-        initialize(itemStack, showItemWorth);
+        this(itemStack, showItemWorth, isNewItem, null);
     }
 
-    private void initialize(ItemStack itemStack, boolean showItemWorth){
+    public EliteItemLore(ItemStack itemStack, boolean showItemWorth, boolean isNewItem,
+                         ItemConstructionContext construction) {
+        initialize(itemStack, showItemWorth, isNewItem, construction);
+    }
+
+    private void initialize(ItemStack itemStack, boolean showItemWorth, boolean isNewItem,
+                             ItemConstructionContext construction) {
 
         if (!EliteItemManager.isEliteMobsItem(itemStack)) {
 //            Logger.warn("Attempted to rewrite the lore of a non-elitemobs item! This is not supposed to happen.");
             return;
         }
 
-        this.itemStack = itemStack;
-        this.itemMeta = itemStack.getItemMeta();
+        // Value calculation also writes metadata. Keep every construction step on a clone
+        // until the shared renderer accepts the original prefix and the complete new lore.
+        this.itemStack = itemStack.clone();
+        this.itemMeta = this.itemStack.getItemMeta();
+        var skill = construction == null
+                ? WeaponIdentityResolver.progressionSkill(this.itemStack)
+                : construction.skill(this.itemStack);
+        magicWeapon = skill == SkillType.STAVES
+                || skill == SkillType.WANDS;
         this.lore = new ArrayList<>();
         this.showItemWorth = showItemWorth;
 
@@ -84,9 +100,6 @@ public class EliteItemLore {
         parseAllEliteEnchantments();
         constructEliteEnchantments();
 
-        parseCustomEnchantments();
-        constructCustomEnchantments();
-
         constructSoulbindEntry();
         constructSoulboundOwner();
         constructItemSource();
@@ -96,15 +109,32 @@ public class EliteItemLore {
         constructPotionEffects();
 
         constructItemWorth();
+        // Construction may run off the server thread, so it resolves through its captured definitions.
+        java.util.function.Function<String, EnchantmentItems.Resolved> resolver = construction == null
+                ? EnchantmentDefinitions::resolve : construction.enchantments().resolver();
+        // Records the set section on this meta; MagmaCore redraws it as the holder equips pieces.
+        itemSetLore = ItemSets.presentation(this.itemMeta, null, resolver);
+        hasCustomEnchantments = ItemSets.hasEnchantmentLines(this.itemMeta, resolver);
 
-        writeNewLore();
-
-        this.itemMeta.setLore(lore);
-        ItemTagger.registerEnchantmentCount(itemMeta, enchantmentCount);
         this.itemStack.setItemMeta(this.itemMeta);
+        java.util.function.UnaryOperator<List<String>> rebuild = hostLore -> {
+            if (isNewItem && !hostLore.isEmpty()) thirdPartyLore = hostLore;
+            writeNewLore();
+            return lore;
+        };
+        ItemStack rendered = construction == null
+                ? ENCHANTMENT_PRESENTATION.refreshPresentation(this.itemStack, rebuild, hostLore -> customEnchantmentsPosition)
+                : construction.enchantments().refreshPresentation(this.itemStack, rebuild, hostLore -> customEnchantmentsPosition);
+        if (!itemStack.setItemMeta(rendered.getItemMeta()))
+            throw new IllegalArgumentException("Elite item rejected its rebuilt metadata");
+        this.itemStack = itemStack;
+        this.itemMeta = itemStack.getItemMeta();
     }
 
     private void constructVanillaEnchantments() {
+        // Minecraft renders visible native enchantments itself. Only replace hidden
+        // native lines; otherwise the host lore would print every enchantment twice.
+        if (!itemMeta.hasItemFlag(ItemFlag.HIDE_ENCHANTS)) return;
         for (Enchantment enchantment : itemMeta.getEnchants().keySet()) {
             if (enchantment.getName().contains("CURSE"))
                 vanillaEnchantmentsLore.add(ChatColorConverter.convert(
@@ -114,7 +144,6 @@ public class EliteItemLore {
                 vanillaEnchantmentsLore.add(ChatColorConverter.convert(
                         "&7" + EnchantmentsConfig.getEnchantment(enchantment).getName() + " "
                                 + itemMeta.getEnchants().get(enchantment)));
-            enchantmentCount += itemMeta.getEnchantLevel(enchantment);
         }
     }
 
@@ -135,7 +164,6 @@ public class EliteItemLore {
         if (enchantmentLevel > enchantment.getMaxLevel()) {
             int eliteLevel = enchantmentLevel - enchantment.getMaxLevel();
             eliteVanillaEnchantments.put(enchantment, eliteLevel);
-            enchantmentCount += eliteLevel;
         }
     }
 
@@ -146,26 +174,6 @@ public class EliteItemLore {
                             + EnchantmentsConfig.getEnchantment(enchantment).getName()
                             + " " + eliteVanillaEnchantments.get(enchantment)));
 
-    }
-
-    /**
-     * Note: This excludes the soulbind enchantment as it doesn't store an integer value
-     */
-    private void parseCustomEnchantments() {
-        for (CustomEnchantment customEnchantment : CustomEnchantment.getCustomEnchantmentMap().values()) {
-            int enchantmentLevel = ItemTagger.getEnchantment(itemMeta, customEnchantment.getKey());
-            if (enchantmentLevel > 0) {
-                customEnchantments.put(customEnchantment, enchantmentLevel);
-                enchantmentCount += enchantmentLevel;
-            }
-        }
-    }
-
-    private void constructCustomEnchantments() {
-        for (CustomEnchantment customEnchantment : customEnchantments.keySet())
-            customEnchantmentLore.add(ChatColorConverter.convert
-                    ("&6" + customEnchantment.getEnchantmentsConfigFields().getName() + " "
-                            + customEnchantments.get(customEnchantment)));
     }
 
     private void constructSoulbindEntry() {
@@ -190,7 +198,7 @@ public class EliteItemLore {
         itemMeta = itemStack.getItemMeta();
         if (showItemWorth)
             itemWorth = ItemSettingsConfig.getLoreWorth()
-                    .replace("$worth", ItemWorthCalculator.determineItemWorth(itemStack, soulboundPlayer) + "")
+                    .replace("$worth", ItemTagger.getItemValue(itemStack) + "")
                     .replace("$currencyName", EconomySettingsConfig.getCurrencyName());
         else
             itemWorth = ItemSettingsConfig.getLoreResale()
@@ -227,13 +235,22 @@ public class EliteItemLore {
     }
 
     private void writeNewLore() {
+        customEnchantmentsPosition = -1;
+        itemSetPlaced = false;
+        boolean structurePlacesItemSet = ItemSettingsConfig.getLoreStructure().stream().anyMatch(line -> line.contains("$itemSet"));
         if (thirdPartyLore != null)
             lore.addAll(thirdPartyLore);
+
+        String materialName = null;
+        Double dps = null;
+        Double defense = null;
+        Integer itemLevel = null;
+        Integer maximumDurability = null;
 
         for (String string : ItemSettingsConfig.getLoreStructure()) {
 
             if (string.contains("$weaponOrArmorStats")) {
-                if (EliteItemManager.isWeapon(itemStack))
+                if (EliteItemManager.isWeapon(itemStack, magicWeapon))
                     string = ItemSettingsConfig.getWeaponEntry();
                 else if (EliteItemManager.isArmor(itemStack))
                     string = ItemSettingsConfig.getArmorEntry();
@@ -242,16 +259,29 @@ public class EliteItemLore {
             }
 
             if (string.contains("$itemMaxDurability")) {
-                if (itemStack.getType().getMaxDurability() <= 0 || itemMeta.isUnbreakable()) continue;
-                string = stringReplacer(string, "$itemMaxDurability", itemStack.getType().getMaxDurability());
+                if (maximumDurability == null) maximumDurability = ItemDurability.maximum(itemStack, magicWeapon);
+                if (maximumDurability <= 0 || itemMeta.isUnbreakable()) continue;
+                string = stringReplacer(string, "$itemMaxDurability", maximumDurability);
             }
 
-            string = stringReplacer(string, "$itemMaterial", materialDisplayName(itemStack.getType()));
-            string = stringReplacer(string, "$EDPS", Round.twoDecimalPlaces(EliteItemManager.getDPS(itemStack)));
-            string = stringReplacer(string, "$EDEF", Round.twoDecimalPlaces(EliteItemManager.getEliteDefense(itemStack) + EliteItemManager.getBonusEliteDefense(itemStack)));
+            if (string.contains("$itemMaterial")) {
+                if (materialName == null) materialName = ItemDisplayNames.of(itemStack.getType());
+                string = stringReplacer(string, "$itemMaterial", materialName);
+            }
+            if (string.contains("$EDPS")) {
+                if (dps == null) dps = Round.twoDecimalPlaces(EliteItemManager.getDPS(itemStack));
+                string = stringReplacer(string, "$EDPS", dps);
+            }
+            if (string.contains("$EDEF")) {
+                if (defense == null) defense = Round.twoDecimalPlaces(
+                        EliteItemManager.getEliteDefense(itemStack) + EliteItemManager.getBonusEliteDefense(itemStack));
+                string = stringReplacer(string, "$EDEF", defense);
+            }
             string = stringReplacer(string, "$prestigeLevel", prestigeLevel);
-            string = stringReplacer(string, "$itemLevel", EliteItemManager.getRoundedItemLevel(itemStack));
-
+            if (string.contains("$itemLevel")) {
+                if (itemLevel == null) itemLevel = EliteItemManager.getRoundedItemLevel(itemStack);
+                string = stringReplacer(string, "$itemLevel", itemLevel);
+            }
 
             if (string.contains("$enchantments")) {
                 for (String entry : vanillaEnchantmentsLore)
@@ -266,13 +296,21 @@ public class EliteItemLore {
                 for (String entry : potionListLore)
                     lore.add(ItemSettingsConfig.getPotionEffectColor() + entry);
             } else if (string.contains("$customEnchantments")) {
-                for (String entry : customEnchantmentLore)
-                    lore.add(ItemSettingsConfig.getCustomEnchantmentColor() + ChatColor.stripColor(entry));
+                if (customEnchantmentsPosition == -1) customEnchantmentsPosition = lore.size();
             } else if (string.contains("$loreResaleValue")) {
                 lore.add(itemWorth);
             } else if (string.contains("$customLore")) {
-                for (String entry : customLore)
-                    lore.add(ChatColorConverter.convert(entry));
+                for (String entry : customLore) {
+                    if (entry.contains("$itemSet")) addItemSetLore();
+                    else lore.add(ChatColorConverter.convert(entry));
+                }
+                // Lore structures written before item sets existed show the set right after the item's lore.
+                if (!structurePlacesItemSet) addItemSetLore();
+            } else if (string.contains("$ifItemSet")) {
+                if (!itemSetLore.isEmpty() && !itemSetPlaced)
+                    lore.add(string.replace("$ifItemSet", ""));
+            } else if (string.contains("$itemSet")) {
+                addItemSetLore();
             } else if (string.contains("$soulbindInfo")) {
                 lore.add(soulbindInfo);
                 //bypasses in case of conditional formatting
@@ -280,32 +318,23 @@ public class EliteItemLore {
                 if (!potionListLore.isEmpty())
                     lore.add(string.replace("$ifPotionEffects", ""));
             } else if (string.contains("$ifEnchantments")) {
-                if (!vanillaEnchantmentsLore.isEmpty())
+                if (!vanillaEnchantmentsLore.isEmpty() || !eliteVanillaEnchantmentsLore.isEmpty())
                     lore.add(string.replace("$ifEnchantments", ""));
             } else if (string.contains("$ifLore")) {
                 if (!customLore.isEmpty())
                     lore.add(string.replace("$ifLore", ""));
             } else if (string.contains("$ifCustomEnchantments")) {
-                if (!customEnchantments.isEmpty())
+                if (hasCustomEnchantments)
                     lore.add(string.replace("$ifCustomEnchantments", ""));
             } else if (!string.isEmpty())
                 lore.add(ChatColorConverter.convert(string));
         }
     }
 
-    /**
-     * Server-side English name for a material ("DIAMOND_SWORD" -> "Diamond Sword"). Lore is
-     * plain strings on the Spigot API, so a client-locale translation is not possible here.
-     */
-    static String materialDisplayName(Material material) {
-        String[] words = material.name().toLowerCase(Locale.ROOT).split("_");
-        StringBuilder displayName = new StringBuilder();
-        for (String word : words) {
-            if (word.isEmpty()) continue;
-            if (displayName.length() > 0) displayName.append(' ');
-            displayName.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
-        }
-        return displayName.toString();
+    private void addItemSetLore() {
+        if (itemSetPlaced) return;
+        itemSetPlaced = true;
+        lore.addAll(itemSetLore);
     }
 
     private String stringReplacer(String originalString, String placeholder, int value) {

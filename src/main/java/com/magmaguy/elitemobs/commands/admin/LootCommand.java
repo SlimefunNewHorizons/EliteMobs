@@ -13,15 +13,6 @@ import org.bukkit.inventory.ItemStack;
  */
 public class LootCommand {
 
-    public static void get(Player player, String args1) {
-        CustomItem customItem = CustomItem.getCustomItem(args1);
-        if (customItem == null) {
-            player.sendMessage(CommandMessagesConfig.getInvalidItemFilenameMessage().replace("$filename", args1));
-            return;
-        }
-        player.getInventory().addItem(customItem.generateDefaultsItemStack(player, false, null, true));
-    }
-
     public static void give(CommandSender commandSender, String playerString, String args1) {
         CustomItem customItem = CustomItem.getCustomItem(args1);
         if (customItem == null) {
@@ -32,7 +23,7 @@ public class LootCommand {
         if (player == null)
             commandSender.sendMessage(CommandMessagesConfig.getInvalidPlayerForItemMessage());
         else {
-            player.getInventory().addItem(customItem.generateDefaultsItemStack(player, false, null));
+            if (!giveItem(player, customItem.generateDefaultsItemStack(player, false, null))) return;
             commandSender.sendMessage(CommandMessagesConfig.getGaveItemMessage().replace("$player", player.getName()).replace("$item", customItem.getCustomItemsConfigFields().getName()));
         }
     }
@@ -49,13 +40,16 @@ public class LootCommand {
         } else {
             int combatLevel = CombatLevelCalculator.calculateCombatLevel(player.getUniqueId());
             ItemStack itemStack = customItem.generateItemStackExact(combatLevel, player, null);
-            if (itemStack != null) {
-                for (ItemStack overflow : player.getInventory().addItem(itemStack).values()) {
-                    player.getWorld().dropItem(player.getLocation(), overflow);
-                }
-            }
+            if (!giveItem(player, itemStack)) return;
             commandSender.sendMessage(CommandMessagesConfig.getGaveItemMessage().replace("$player", player.getName()).replace("$item", customItem.getCustomItemsConfigFields().getName()));
         }
+    }
+
+    private static boolean giveItem(Player player, ItemStack itemStack) {
+        if (itemStack == null) return false;
+        for (ItemStack overflow : player.getInventory().addItem(itemStack).values())
+            player.getWorld().dropItem(player.getLocation(), overflow);
+        return true;
     }
 
 }

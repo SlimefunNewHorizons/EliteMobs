@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: RAVAGER
+name: "$bossLevel &4&lCerbero, Guardian del Hades"
+level: dynamic
+healthMultiplier: 5.2
+damageMultiplier: 1.7
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_fire.yml
+- movement_speed.yml
+- invulnerability_fire.yml

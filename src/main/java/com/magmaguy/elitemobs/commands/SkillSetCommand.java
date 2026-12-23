@@ -37,7 +37,8 @@ public class SkillSetCommand extends AdvancedCommand {
     public void execute(CommandData commandData) {
         String playerName = commandData.getStringArgument("player");
         String skillTypeName = commandData.getStringArgument("skillType");
-        int level = commandData.getIntegerArgument("level");
+        Integer level = commandData.getIntegerArgument("level");
+        if (level == null) return;
 
         Player targetPlayer = Bukkit.getPlayer(playerName);
         if (targetPlayer == null) {
@@ -65,7 +66,13 @@ public class SkillSetCommand extends AdvancedCommand {
         }
 
         // Calculate the XP needed for the target level
-        long targetXP = SkillXPCalculator.totalXPForLevel(level);
+        long targetXP;
+        try {
+            targetXP = SkillXPCalculator.totalXPForLevel(level);
+        } catch (IllegalArgumentException unsupportedLevel) {
+            Logger.sendMessage(commandData.getCommandSender(), "&c" + unsupportedLevel.getMessage());
+            return;
+        }
 
         // Set the player's skill XP
         PlayerData.setSkillXP(targetPlayer.getUniqueId(), skillType, targetXP);

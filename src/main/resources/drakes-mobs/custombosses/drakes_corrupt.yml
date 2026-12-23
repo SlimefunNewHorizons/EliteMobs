@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: ZOMBIFIED_PIGLIN
+name: "$bossLevel &5&lEntidad Corrupta"
+level: dynamic
+healthMultiplier: 3.2
+damageMultiplier: 1.4
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_poison.yml
+- attack_weakness.yml
+- movement_speed.yml

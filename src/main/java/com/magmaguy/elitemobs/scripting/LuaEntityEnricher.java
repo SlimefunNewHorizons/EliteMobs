@@ -7,8 +7,8 @@ import com.magmaguy.magmacore.scripting.tables.LuaEntityTable;
 import com.magmaguy.magmacore.scripting.tables.LuaTableSupport;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
 
 /**
  * Installed on EliteMobs enable to contribute elite/boss-specific fields to every
@@ -31,6 +31,8 @@ public final class LuaEntityEnricher {
 
     private static void enrich(LuaTable table, Entity entity) {
         addEliteFields(table, entity);
+        // Mob behaviors, which FreeMinecraftModels runs: override_ai, restore_ai and ai_overridden.
+        if (entity instanceof org.bukkit.entity.LivingEntity mob) FreeMinecraftModelsMobBehaviors.addTo(table, mob);
         if (Bukkit.getPluginManager().isPluginEnabled("FreeMinecraftModels")) {
             try {
                 FreeMinecraftModelsEntityEnricher.enrich(table, entity);
@@ -41,6 +43,23 @@ public final class LuaEntityEnricher {
     }
 
     private static void addEliteFields(LuaTable table, Entity entity) {
+        if (entity instanceof org.bukkit.entity.Player player) {
+            LuaTableSupport.lazyField(table, "elite_player", () -> {
+                var inventory = com.magmaguy.elitemobs.playerdata.ElitePlayerInventory.playerInventories.get(player.getUniqueId());
+                if (inventory == null) return LuaValue.NIL;
+                LuaTable values = new LuaTable();
+                // Combat tier is calculated from skill XP and does not refresh enchantment queries.
+                values.set("tier", inventory.getFullPlayerTier(false));
+                return values;
+            });
+        }
+        table.set("can_receive_hostile_effect", LuaTableSupport.tableMethod(table, args -> {
+            Entity actor = Bukkit.getEntity(java.util.UUID.fromString(args.checkjstring(1)));
+            return LuaValue.valueOf(actor instanceof org.bukkit.entity.Player player
+                    && LuaEntityTable.isHostileEffectTarget(player, entity)
+                    && com.magmaguy.elitemobs.advancedcombat.AdvancedCombatEnemyAuthorization
+                    .canTargetWithMagicWeapon(player, (org.bukkit.entity.LivingEntity) entity));
+        }));
         boolean isElite = EntityTracker.isEliteMob(entity);
         table.set("is_elite", LuaValue.valueOf(isElite));
 

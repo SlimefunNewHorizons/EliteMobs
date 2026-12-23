@@ -7,20 +7,24 @@ import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.menus.*;
 import com.magmaguy.elitemobs.menus.gambling.BettingMenu;
 import com.magmaguy.elitemobs.npcs.scripts.ScriptableNPC;
+import com.magmaguy.elitemobs.pathfinding.patrol.PatrolEditor;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
 import com.magmaguy.elitemobs.quests.QuestInteractionHandler;
+import com.magmaguy.elitemobs.quests.objectives.DialogObjective;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Logger;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryOpenEvent;
-import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerInteractAtEntityEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.inventory.MerchantInventory;
 import org.bukkit.scheduler.BukkitRunnable;
 
 import java.util.HashSet;
@@ -36,14 +40,28 @@ public class NPCInteractions implements Listener {
     }
 
     public static void handleNPCInteraction(Player player, NPCEntity npcEntity) {
+        if (PatrolEditor.isEditing(npcEntity)) return;
         UUID playerUUID = player.getUniqueId();
         if (cooldowns.contains(playerUUID)) return;
         cooldowns.add(playerUUID);
         Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, () -> cooldowns.remove(playerUUID), 1);
 
+        com.magmaguy.elitemobs.quests.objectives.ClassUnlockObjective.refresh(player);
+        if (DialogObjective.progressAtNPC(player, npcEntity)) return;
         npcEntity.runScripts(ScriptableNPC.ON_INTERACT, null, player);
 
         switch (npcEntity.getNPCsConfigFields().getInteractionType()) {
+            case TRANSPORT:
+                var transport = com.magmaguy.elitemobs.transport.TransportModule.get();
+                if (transport != null) Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN,
+                        () -> transport.openDestinations(player, npcEntity));
+                break;
+            case CLASS_TRAINER:
+                if (player.hasPermission("elitemobs.command") && npcEntity.getNPCsConfigFields().getClassRoot() != null)
+                    Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () ->
+                            com.magmaguy.elitemobs.advancedcombat.menu.ClassSelectionMenu.openTrainer(
+                                    player, npcEntity.getNPCsConfigFields().getClassRoot()));
+                break;
             case GUILD_GREETER:
                 if (player.hasPermission("elitemobs.skill.npc")) {
                     new BukkitRunnable() {
@@ -111,17 +129,6 @@ public class NPCInteractions implements Listener {
                         PlayerPreTeleportEvent.teleportPlayer(player, previousLocation);
                 }
                 break;
-            case SCRAPPER:
-                if (player.hasPermission("elitemobs.scrap.npc")) {
-                    new BukkitRunnable() {
-                        @Override
-                        public void run() {
-                            ScrapperMenu scrapperMenu = new ScrapperMenu();
-                            scrapperMenu.constructScrapMenu(player);
-                        }
-                    }.runTaskLater(MetadataHandler.PLUGIN, 1);
-                }
-                break;
             case REPAIRMAN:
                 if (player.hasPermission("elitemobs.repair.npc")) {
                     new BukkitRunnable() {
@@ -167,14 +174,6 @@ public class NPCInteractions implements Listener {
                         player.performCommand(npcEntity.getNPCsConfigFields().getCommand());
                     }
                 }.runTaskLater(MetadataHandler.PLUGIN, 1);
-                break;
-            case ENHANCER:
-            case REFINER:
-            case SMELTER:
-                player.sendMessage(CommandMessagesConfig.getNpcFeatureReplacedMessage());
-                if (player.isOp() || player.hasPermission("elitemobs.*")) {
-                    player.sendMessage(CommandMessagesConfig.getNpcRemoveInstructions());
-                }
                 break;
             case ENCHANTER:
                 if (player.hasPermission("elitemobs.enchant.npc"))
@@ -245,9 +244,23 @@ public class NPCInteractions implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST)
     public void playerNPCInteract(PlayerInteractAtEntityEvent event) {
+        interactWithNPC(event);
+    }
+
+    // Bukkit gives these event types separate handler lists; clients may send both packets.
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void playerNPCInteractGeneric(PlayerInteractEntityEvent event) {
+        interactWithNPC(event);
+    }
+
+    private void interactWithNPC(PlayerInteractEntityEvent event) {
         if (event.isCancelled()) return;
         NPCEntity npcEntity = EntityTracker.getNPCEntity(event.getRightClicked());
         if (npcEntity == null) return;
+        if (PatrolEditor.isEditing(npcEntity)) {
+            event.setCancelled(true);
+            return;
+        }
         Player player = event.getPlayer();
         if (player.getInventory().getItemInMainHand().getType().equals(Material.NAME_TAG)) {
             event.setCancelled(true);
@@ -260,18 +273,15 @@ public class NPCInteractions implements Listener {
 
     @EventHandler
     public void onInventoryOpen(InventoryOpenEvent event) {
-
-        if (!event.getInventory().getType().equals(InventoryType.MERCHANT)) return;
-
-        for (NPCEntity npcEntity : EntityTracker.getNpcEntities().values())
-            if (event.getView().getTitle().equals(npcEntity.getNPCsConfigFields().getName())) {
-                event.setCancelled(true);
-                return;
-            }
-
+        if (event.getInventory() instanceof MerchantInventory inventory
+                && inventory.getMerchant() instanceof Entity merchant
+                && EntityTracker.getNPCEntity(merchant) != null)
+            event.setCancelled(true);
     }
 
     public enum NPCInteractionType {
+        CLASS_TRAINER,
+        TRANSPORT,
         GUILD_GREETER,
         CHAT,
         CUSTOM_SHOP,
@@ -283,11 +293,7 @@ public class NPCInteractions implements Listener {
         NONE,
         SELL,
         TELEPORT_BACK,
-        SCRAPPER,
-        SMELTER,
         REPAIRMAN,
-        ENHANCER,
-        REFINER,
         UNBINDER,
         ARENA_MASTER,
         COMMAND,

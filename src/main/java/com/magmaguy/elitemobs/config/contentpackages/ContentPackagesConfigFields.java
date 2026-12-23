@@ -3,6 +3,8 @@ package com.magmaguy.elitemobs.config.contentpackages;
 import com.magmaguy.elitemobs.config.ConfigurationEngine;
 import com.magmaguy.elitemobs.config.CustomConfigFields;
 import com.magmaguy.elitemobs.config.translations.TranslationsConfig;
+import com.magmaguy.elitemobs.instanced.dungeons.DifficultyResolver;
+import com.magmaguy.elitemobs.instanced.dungeons.DungeonObjective;
 import com.magmaguy.elitemobs.utils.ConfigurationLocation;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
@@ -20,6 +22,9 @@ import java.util.Map;
 public class ContentPackagesConfigFields extends CustomConfigFields {
 
     @Getter
+    private DifficultyResolver difficultyResolver;
+
+    @Getter
     @Setter
     private String name;
     @Getter
@@ -28,10 +33,6 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private List<String> customInfo = null;
-    @Getter
-    private List<String> relativeBossLocations = null;
-    @Getter
-    private List<String> relativeTreasureChestLocations = null;
     @Getter
     @Setter
     private String downloadLink = "";
@@ -43,15 +44,13 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
     @Setter
     private String wormholeWorldName;
     @Getter
-    private String schematicName = null;
+    private List<String> retiredWorldNames = null;
     @Getter
     private World.Environment environment = World.Environment.NORMAL;
     @Getter
     private boolean protect = true;
     @Getter
     private Location anchorPoint;
-    @Getter
-    private String defaultSchematicRotationString = null;
     @Getter
     @Setter
     private Integer calculatedRotation = 0;
@@ -70,18 +69,11 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
     private List<String> worldGuardFlags = null;
     @Getter
     @Setter
-    private boolean hasCustomModels = false;
-    @Getter
-    @Setter
     private boolean defaultDungeon = false;
     @Getter
     private Location teleportLocation = null;
     @Getter
     private String teleportLocationString = null;
-    @Getter
-    private String teleportLocationOffsetString = null;
-    @Getter
-    private Location teleportLocationOffset = null;
     @Getter
     private String permission = null;
     @Getter
@@ -91,10 +83,49 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
     @Setter
     private int maxPlayerCount = 5;
     @Getter
-    @Setter
     private List<String> rawDungeonObjectives = null;
     @Getter
     private String startLocationString = null;
+    private InstanceDefinition instanceDefinition;
+
+    private record InstanceDefinition(Location start, List<DungeonObjective.TargetDefinition> objectives) {}
+
+    public void setRawDungeonObjectives(List<String> objectives) {
+        rawDungeonObjectives = objectives == null ? null : List.copyOf(objectives);
+        instanceDefinition = null;
+    }
+
+    /** One definition admission, before any expensive world copy or load. */
+    public synchronized void prepareInstanceDefinition() {
+        if (instanceDefinition != null) return;
+        Location start = ConfigurationLocation.serialize(startLocationString, true);
+        if (start == null || !Double.isFinite(start.getX()) || !Double.isFinite(start.getY())
+                || !Double.isFinite(start.getZ()) || !Float.isFinite(start.getYaw()) || !Float.isFinite(start.getPitch()))
+            throw new IllegalArgumentException(filename + " requires finite startLocation coordinates");
+        start.setWorld(null);
+        List<DungeonObjective.TargetDefinition> objectives = new ArrayList<>();
+        if (rawDungeonObjectives != null) {
+            for (String raw : rawDungeonObjectives) {
+                try { objectives.add(DungeonObjective.parse(raw)); }
+                catch (IllegalArgumentException failure) {
+                    throw new IllegalArgumentException(filename + ": " + failure.getMessage(), failure);
+                }
+            }
+        }
+        instanceDefinition = new InstanceDefinition(start, List.copyOf(objectives));
+    }
+
+    public synchronized Location instanceStartLocation(World world) {
+        prepareInstanceDefinition();
+        Location start = instanceDefinition.start.clone();
+        start.setWorld(world);
+        return start;
+    }
+
+    public synchronized List<DungeonObjective.TargetDefinition> instanceObjectives() {
+        prepareInstanceDefinition();
+        return instanceDefinition.objectives;
+    }
     @Getter
     private String dungeonConfigFolderName;
     @Getter
@@ -312,12 +343,11 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
 
     @Override
     public void processConfigFields() {
+        instanceDefinition = null;
         this.isEnabled = processBoolean("isEnabled", isEnabled, false, true);
-        this.name = translatable(filename, "name", processString("name", name, null, true));
+        this.name = translatableText(filename, "name", processString("name", name, null, true));
         this.downloadLink = processString("downloadLink" , downloadLink, downloadLink, false);
-        this.customInfo = translatable(filename, "customInfo", processStringList("customInfo", customInfo, null, true));
-        this.relativeBossLocations = processStringList("relativeBossLocations", relativeBossLocations, null, false);
-        this.relativeTreasureChestLocations = processStringList("relativeTreasureChestLocations", relativeTreasureChestLocations, null, false);
+        this.customInfo = translatableText(filename, "customInfo", processStringList("customInfo", customInfo, null, true));
         this.dungeonSizeCategory = processEnum("dungeonSizeCategory", dungeonSizeCategory, null, DungeonSizeCategory.class, false);
         if (dungeonSizeCategory == null) {
             Logger.warn("File " + filename + " does not have a valid dungeonSizeCategory!");
@@ -326,24 +356,19 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
         }
         this.worldName = processString("worldName", worldName, null, false);
         this.wormholeWorldName = processString("wormholeWorldName", wormholeWorldName, null, false);
-        this.schematicName = processString("schematicName", schematicName, null, false);
+        this.retiredWorldNames = processStringList("retiredWorldNames", retiredWorldNames, null, false);
         this.environment = processEnum("environment", environment, null, World.Environment.class, false);
         this.protect = processBoolean("protect", protect, true, true);
         this.anchorPoint = processLocation("anchorPoint", anchorPoint, null, false);
-        this.defaultSchematicRotationString = processString("defaultSchematicRotation", defaultSchematicRotationString, null, false);
         this.calculatedRotation = processInt("calculatedRotation", calculatedRotation, 0, false);
         this.corner1 = processVector("corner1", corner1, null, false);
         this.corner2 = processVector("corner2", corner2, null, false);
         this.dungeonVersion = processInt("dungeonVersion", dungeonVersion, 0, false);
-        this.playerInfo = translatable(filename, "playerInfo", processString("playerInfo", playerInfo, null, false));
-        this.regionEnterMessage = translatable(filename, "regionEnterMessage", processString("regionEnterMessage", regionEnterMessage, null, false));
-        this.regionLeaveMessage = translatable(filename, "regionLeaveMessage", processString("regionLeaveMessage", regionLeaveMessage, null, false));
-        this.hasCustomModels = processBoolean("hasCustomModels", hasCustomModels, false, false);
+        this.playerInfo = translatableText(filename, "playerInfo", processString("playerInfo", playerInfo, null, false));
+        this.regionEnterMessage = translatableText(filename, "regionEnterMessage", processString("regionEnterMessage", regionEnterMessage, null, false));
+        this.regionLeaveMessage = translatableText(filename, "regionLeaveMessage", processString("regionLeaveMessage", regionLeaveMessage, null, false));
         this.startLocationString = processString("startLocation", startLocationString, null, false);
         this.teleportLocationString = processString("teleportLocation", teleportLocationString, null, false);
-        this.teleportLocationOffsetString = processString("teleportLocationOffset", teleportLocationOffsetString, null, false);
-        if (teleportLocationOffsetString != null && !teleportLocationOffsetString.isEmpty())
-            this.teleportLocationOffset = ConfigurationLocation.serialize(teleportLocationOffsetString);
         this.permission = processString("permission", permission, null, false);
         this.minPlayerCount = processInt("minPlayerCount", minPlayerCount, 1, false);
         this.maxPlayerCount = processInt("maxPlayerCount", maxPlayerCount, 5, false);
@@ -354,14 +379,18 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
         if (fileConfiguration.contains("difficulties"))
             this.difficulties = (List<Map<String, Object>>) fileConfiguration.getList("difficulties");
         else fileConfiguration.addDefault("difficulties", difficulties);
+        // Detect authored names before translation so locale changes cannot change loot tiers.
+        difficultyResolver = new DifficultyResolver(filename, difficulties);
         // Wrap in mutable copies — both YAML getList() and List.of()/Map.of() from
         // premade constructors return immutable collections
         if (this.difficulties != null) {
             List<Map<String, Object>> mutableDifficulties = new ArrayList<>();
             for (int i = 0; i < this.difficulties.size(); i++) {
                 Map<String, Object> difficulty = new HashMap<>(this.difficulties.get(i));
+                if (difficulty.get("id") == null)
+                    difficulty.put("id", difficultyResolver.resolve(difficulty.get("name")));
                 if (difficulty.containsKey("name"))
-                    difficulty.put("name", TranslationsConfig.add(filename, "difficulties." + i + ".name", (String) difficulty.get("name")));
+                    difficulty.put("name", TranslationsConfig.addText(filename, "difficulties." + i + ".name", (String) difficulty.get("name")));
                 mutableDifficulties.add(difficulty);
             }
             this.difficulties = mutableDifficulties;
@@ -382,23 +411,11 @@ public class ContentPackagesConfigFields extends CustomConfigFields {
         this.setupMenuDescription = processStringList("setupMenuDescription", setupMenuDescription, new ArrayList<>(), false);
         this.dungeonLockoutMinutes = processInt("dungeonLockoutMinutes", dungeonLockoutMinutes, 4320, true);
         processAdditionalFields();
+        if (contentType == ContentType.INSTANCED_DUNGEON || contentType == ContentType.DYNAMIC_DUNGEON)
+            prepareInstanceDefinition();
     }
 
     public void processAdditionalFields() {
-    }
-
-    /**
-     * Re-reads the dungeonVersion from the YAML file on disk.
-     * This is needed after the importer extracts new content packages,
-     * since the in-memory fileConfiguration was loaded before the importer ran.
-     */
-    public void refreshDungeonVersionFromDisk() {
-        if (file == null || !file.exists()) return;
-        YamlConfiguration freshConfig = YamlConfiguration.loadConfiguration(file);
-        int freshVersion = freshConfig.getInt("dungeonVersion", 0);
-        if (freshVersion > this.dungeonVersion) {
-            this.dungeonVersion = freshVersion;
-        }
     }
 
     /**

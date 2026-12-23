@@ -17,6 +17,10 @@ public class ProceduralItemGenerationSettingsConfig extends ConfigurationFile {
     @Getter
     private static double customEnchantmentChance;
     @Getter
+    private static boolean stavesEnabled;
+    @Getter
+    private static boolean wandsEnabled;
+    @Getter
     private static ProceduralItemGenerationSettingsConfig instance;
 
     public ProceduralItemGenerationSettingsConfig() {
@@ -25,8 +29,7 @@ public class ProceduralItemGenerationSettingsConfig extends ConfigurationFile {
 
     private void addMaterial(Material material) {
         String key = "validMaterials." + material.name();
-        if (!fileConfiguration.contains(key))
-            fileConfiguration.set(key, true);
+        ConfigurationEngine.setBoolean(fileConfiguration, key, true);
     }
 
     public void cacheMaterials() {
@@ -45,6 +48,8 @@ public class ProceduralItemGenerationSettingsConfig extends ConfigurationFile {
 
         doProceduralItemDrops = ConfigurationEngine.setBoolean(fileConfiguration, "dropProcedurallyGeneratedItems", true);
         customEnchantmentChance = ConfigurationEngine.setDouble(fileConfiguration, "customEnchantmentsChance", 0.5);
+        stavesEnabled = ConfigurationEngine.setBoolean(fileConfiguration, "validWeapons.STAVES", true);
+        wandsEnabled = ConfigurationEngine.setBoolean(fileConfiguration, "validWeapons.WANDS", true);
 
         addMaterial(Material.DIAMOND_HELMET);
         addMaterial(Material.DIAMOND_CHESTPLATE);
@@ -119,6 +124,7 @@ public class ProceduralItemGenerationSettingsConfig extends ConfigurationFile {
             // SPEAR doesn't exist pre-1.21.11
         }
 
+        fileConfiguration.options().copyDefaults(true);
         cacheMaterials();
 
         MaterialGenerator.initializeValidProceduralMaterials();

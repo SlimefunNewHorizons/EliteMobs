@@ -20,11 +20,11 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.entity.FallingBlock;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.util.Vector;
-import com.magmaguy.shaded.luaj.vm2.LuaFunction;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
-import com.magmaguy.shaded.luaj.vm2.Varargs;
-import com.magmaguy.shaded.luaj.vm2.lib.VarArgFunction;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaFunction;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.Varargs;
+import com.magmaguy.magmacore.shaded.luaj.vm2.lib.VarArgFunction;
 
 import java.util.List;
 import java.util.Locale;
@@ -42,6 +42,7 @@ final class LuaWorldTableBuilder {
     private final LuaPowerEntityTables entityTables;
     private final LuaPowerScriptApi.OwnedTaskController taskController;
     private final LuaPowerScriptApi.CallbackInvoker callbackInvoker;
+    private final java.util.Set<LuaDisplayVisual> displayVisuals = new java.util.LinkedHashSet<>();
 
     LuaWorldTableBuilder(ScriptDefinition definition,
                          EliteEntity eliteEntity,
@@ -55,7 +56,14 @@ final class LuaWorldTableBuilder {
         this.entityTables = entityTables;
         this.taskController = taskController;
         this.callbackInvoker = callbackInvoker;
+        taskController.ownCleanup(() -> ScriptListener.removeLuaFallingBlocks(this));
+        // Visuals end with the power even when its script never removes them.
+        taskController.ownCleanup(() -> {
+            for (LuaDisplayVisual visual : List.copyOf(displayVisuals)) visual.remove();
+            displayVisuals.clear();
+        });
     }
+
 
     LuaTable build() {
         // Start from Magmacore's canonical world table so every primitive defined there (and any
@@ -63,7 +71,8 @@ final class LuaWorldTableBuilder {
         // invariant. EliteMobs' richer / domain-specific methods are layered on below; same-named
         // *_at_location methods intentionally override the generic Magmacore versions to preserve
         // existing boss-script semantics (LightningSpawnBypass, particle-table options, etc.).
-        org.bukkit.World contextWorld = eliteEntity.getLocation() != null ? eliteEntity.getLocation().getWorld() : null;
+        Location bossLocation = support.bossLocation();
+        org.bukkit.World contextWorld = bossLocation != null ? bossLocation.getWorld() : null;
         LuaTable world = com.magmaguy.magmacore.scripting.tables.LuaWorldTable.build(contextWorld);
         world.set("play_sound_at_location", method(world, args -> {
             support.playSound(support.toLocation(args.arg1()), args.checkjstring(2), support.getFloat(args, 3, 1f), support.getFloat(args, 4, 1f));
@@ -138,7 +147,7 @@ final class LuaWorldTableBuilder {
             return LuaValue.NIL;
         }));
         world.set("set_world_time", method(world, args -> {
-            Location location = args.narg() >= 2 ? support.toLocation(args.arg1()) : eliteEntity.getLocation();
+            Location location = args.narg() >= 2 ? support.toLocation(args.arg1()) : support.bossLocation();
             long time = args.narg() >= 2 ? args.checklong(2) : args.checklong(1);
             if (location != null && location.getWorld() != null) {
                 location.getWorld().setTime(time);
@@ -146,7 +155,7 @@ final class LuaWorldTableBuilder {
             return LuaValue.NIL;
         }));
         world.set("set_world_weather", method(world, args -> {
-            Location location = eliteEntity.getLocation();
+            Location location = support.bossLocation();
             int weatherIndex = 1;
             if (args.narg() >= 2 && args.arg1().istable()) {
                 location = support.toLocation(args.arg1());
@@ -187,9 +196,10 @@ final class LuaWorldTableBuilder {
             if (customBossEntity == null) {
                 return LuaValue.NIL;
             }
-            Location location = args.narg() >= 2 ? support.toLocation(args.arg(2)) : eliteEntity.getLocation();
+            Location location = args.narg() >= 2 ? support.toLocation(args.arg(2)) : support.bossLocation();
             int level = args.narg() >= 3 ? args.checkint(3) : eliteEntity.getLevel();
             if (location != null) {
+                customBossEntity.inheritEventCombat(eliteEntity);
                 customBossEntity.spawn(location, level, false);
                 if (customBossEntity.getLivingEntity() != null) {
                     return entityTables.createEntityTable(customBossEntity.getLivingEntity());
@@ -208,6 +218,7 @@ final class LuaWorldTableBuilder {
             }
             LuaTable options = args.narg() >= 3 && args.arg(3).istable() ? args.arg(3).checktable() : new LuaTable();
             boolean silent = options.get("silent").optboolean(false);
+            customBossEntity.inheritEventCombat(eliteEntity);
             if (options.get("level").isnumber()) {
                 customBossEntity.spawn(location, options.get("level").toint(), silent);
             } else {
@@ -239,6 +250,7 @@ final class LuaWorldTableBuilder {
             }
             LuaTable options = args.narg() >= 3 && args.arg(3).istable() ? args.arg(3).checktable() : new LuaTable();
             Entity entity = location.getWorld().spawnEntity(location, entityType);
+            if (!options.get("persistent").isnil()) entity.setPersistent(options.get("persistent").checkboolean());
             Vector velocity = support.toVector(options.get("velocity"));
             if (velocity != null) {
                 entity.setVelocity(velocity);
@@ -266,6 +278,26 @@ final class LuaWorldTableBuilder {
             }
             return entityTables.createEntityReferenceTable(entity);
         }));
+        world.set("spawn_display_at_location", method(world, args -> {
+            Location location = support.toLocation(args.arg1());
+            if (location == null || location.getWorld() == null) return LuaValue.NIL;
+            LuaTable options = args.narg() >= 2 && args.arg(2).istable() ? args.arg(2).checktable() : new LuaTable();
+            LuaDisplayVisual visual = LuaDisplayVisual.spawn(location, options, support);
+            if (visual == null) {
+                Logger.warn("spawn_display_at_location in Lua power " + definition.getFileName()
+                        + " needs exactly one valid item or block and a positive scale.");
+                return LuaValue.NIL;
+            }
+            displayVisuals.add(visual);
+            int duration = options.get("duration").optint(0);
+            if (duration > 0) {
+                com.magmaguy.elitemobs.utils.GameClock.scheduleLater(duration, () -> {
+                    visual.remove();
+                    displayVisuals.remove(visual);
+                });
+            }
+            return visual.table(() -> displayVisuals.remove(visual));
+        }));
         world.set("spawn_falling_block_at_location", method(world, args -> {
             Location location = support.toLocation(args.arg1());
             Material material = support.parseMaterial(args.checkjstring(2));
@@ -282,7 +314,7 @@ final class LuaWorldTableBuilder {
             }
             if (options.get("on_land").isfunction()) {
                 LuaFunction onLand = options.get("on_land").checkfunction();
-                ScriptListener.luaFallingBlocks.put(fallingBlock, (entity, landingLocation) ->
+                ScriptListener.registerLuaFallingBlock(this, fallingBlock, (entity, landingLocation) ->
                         callbackInvoker.invoke("a falling block landing callback",
                                 onLand,
                                 support.toLocationTable(landingLocation),
@@ -339,8 +371,9 @@ final class LuaWorldTableBuilder {
             support.generateFakeExplosion(blockLocations, args.narg() >= 2 ? support.toLocation(args.arg(2)) : null);
             return LuaValue.NIL;
         }));
+        ProjectileDamage.GoldNuggetBurst goldBurst = new ProjectileDamage.GoldNuggetBurst();
         world.set("spawn_fake_gold_nugget_at_location", method(world, args -> {
-            ProjectileDamage.FakeProjectile projectile = support.spawnGoldNuggetProjectile(
+            ProjectileDamage.FakeProjectile projectile = goldBurst.create(
                     support.toLocation(args.arg1()),
                     support.toVector(args.arg(2)));
             if (projectile == null) {
@@ -380,6 +413,13 @@ final class LuaWorldTableBuilder {
             support.dropBonusCoins(args.optdouble(1, 2D));
             return LuaValue.NIL;
         }));
+        support.guardShutdownCalls(world,
+                "strike_lightning_at_location", "place_temporary_block_at_location", "run_fake_gold_nugget_damage",
+                "run_console_command", "run_empowered_lightning_task_at_location", "spawn_boss_at_location",
+                "spawn_custom_boss_at_location", "spawn_entity_at_location", "spawn_display_at_location",
+                "spawn_falling_block_at_location", "spawn_reinforcement_at_location", "spawn_fireworks_at_location",
+                "spawn_splash_potion_at_location", "generate_fake_explosion", "spawn_fake_gold_nugget_at_location",
+                "generate_player_loot", "drop_bonus_coins");
         return world;
     }
 

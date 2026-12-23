@@ -1,13 +1,14 @@
 package com.magmaguy.elitemobs.skills.bonuses;
 
-import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
+import com.magmaguy.elitemobs.api.PlayerDataLoadedEvent;
 import com.magmaguy.elitemobs.api.PlayerDamagedByEliteMobEvent;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.skills.ArmorSkillHealthBonus;
 import com.magmaguy.elitemobs.skills.CombatLevelDisplay;
 import com.magmaguy.elitemobs.skills.SkillXPBar;
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
 import com.magmaguy.elitemobs.skills.bonuses.skills.armor.IronStanceSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.bows.OverdrawSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.crossbows.SteadyAimSkill;
@@ -26,7 +27,6 @@ import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.event.player.*;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.scheduler.BukkitRunnable;
 
 import java.util.UUID;
 
@@ -53,25 +53,23 @@ public class SkillBonusEventHandler implements Listener {
         event.applySkillBonuses();
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onDeath(org.bukkit.event.entity.PlayerDeathEvent event) {
+        SkillBonus skill = SkillBonusRegistry.getSkillById("armor_second_wind");
+        if (skill instanceof com.magmaguy.elitemobs.skills.bonuses.skills.armor.SecondWindSkill secondWind)
+            secondWind.cancelPending(event.getEntity());
+    }
+
     /**
      * Loads player skill selections on join.
      */
     @EventHandler(priority = EventPriority.NORMAL)
-    public void onPlayerJoin(PlayerJoinEvent event) {
+    public void onPlayerDataLoaded(PlayerDataLoadedEvent event) {
         if (!SkillsConfig.isSkillSystemEnabled()) return;
-
         Player player = event.getPlayer();
-
-        // Delay slightly to ensure PlayerData is loaded
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                if (player.isOnline()) {
-                    PlayerSkillSelection.onPlayerJoin(player);
-                    refreshSkillState(player);
-                }
-            }
-        }.runTaskLater(MetadataHandler.PLUGIN, 40); // 2 seconds after PlayerData loads
+        if (!player.isOnline()) return;
+        PlayerSkillSelection.onPlayerJoin(player);
+        refreshSkillState(player);
     }
 
     /**
@@ -115,19 +113,7 @@ public class SkillBonusEventHandler implements Listener {
      * Gets weapon skill type from an item stack (for weapon switch handling).
      */
     private static SkillType getWeaponSkillTypeFromItem(ItemStack item) {
-        if (item == null || item.getType() == Material.AIR) return null;
-        String typeName = item.getType().name();
-        if (typeName.endsWith("_SWORD")) return SkillType.SWORDS;
-        if (typeName.endsWith("_AXE")) return SkillType.AXES;
-        if (item.getType() == Material.BOW) return SkillType.BOWS;
-        if (item.getType() == Material.CROSSBOW) return SkillType.CROSSBOWS;
-        if (item.getType() == Material.TRIDENT) return SkillType.TRIDENTS;
-        if (typeName.endsWith("_HOE")) return SkillType.HOES;
-        try {
-            if (item.getType() == Material.MACE) return SkillType.MACES;
-        } catch (NoSuchFieldError e) { /* pre-1.21 */ }
-        if (typeName.endsWith("_SPEAR")) return SkillType.SPEARS;
-        return null;
+        return WeaponIdentityResolver.progressionSkill(item);
     }
 
     // ==================== WEAPON SKILL EVENT HOOKS ====================
@@ -141,15 +127,16 @@ public class SkillBonusEventHandler implements Listener {
         if (!SkillsConfig.isSkillSystemEnabled()) return;
         if (SkillsConfig.isWorldExcludedFromSkills(event.getPlayer())) return;
         // Skip skill processing for bypass/custom damage events (DOT ticks, AOE secondary hits, etc.)
-        // These are intentionally flagged to prevent recursive skill activation
-        if (event.isCustomDamage()) return;
+        // These are intentionally flagged to prevent recursive skill activation. A staff or wand's
+        // primary hit is custom damage too, but it is the weapon's real attack and runs its skills.
+        if (event.isCustomDamage() && event.getMagicHit() == null) return;
         event.applySkillBonuses();
     }
 
     /**
      * Handles weapon switching - applies/removes passive weapon skill effects.
      */
-    @EventHandler(priority = EventPriority.NORMAL)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onItemHeldChange(PlayerItemHeldEvent event) {
         if (!SkillsConfig.isSkillSystemEnabled()) return;
         Player player = event.getPlayer();
@@ -191,6 +178,10 @@ public class SkillBonusEventHandler implements Listener {
 
         // Apply effects for new weapon type
         if (newType == SkillType.SWORDS) {
+            if (FlurrySkill.hasActiveSkill(uuid)) {
+                int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.SWORDS);
+                FlurrySkill.applyAttackSpeedModifier(player, FlurrySkill.getAttackSpeedBonus(player, skillLevel));
+            }
             if (SwiftStrikesSkill.hasActiveSkill(uuid)) {
                 int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.SWORDS);
                 SwiftStrikesSkill.applySpeedBonus(player, skillLevel);
@@ -240,15 +231,16 @@ public class SkillBonusEventHandler implements Listener {
 
     /**
      * Handles bow shoot for Overdraw skill - snapshots draw duration for the damage event.
-     * We do NOT clear the draw time here; the arrow damage event needs it.
-     * The draw time is cleared on next draw start or weapon switch instead.
+     * Each released projectile owns its draw time independently of later shots.
      */
-    @EventHandler(priority = EventPriority.NORMAL)
+    @EventHandler(priority = EventPriority.MONITOR)
     public void onBowShoot(EntityShootBowEvent event) {
         if (!SkillsConfig.isSkillSystemEnabled()) return;
         if (event.getEntity() instanceof Player player) {
             if (SkillsConfig.isWorldExcludedFromSkills(player)) return;
-            OverdrawSkill.snapshotDrawDuration(player.getUniqueId());
+            if (event.isCancelled()) OverdrawSkill.stopDrawing(player.getUniqueId());
+            else if (event.getProjectile() instanceof org.bukkit.entity.Projectile projectile)
+                OverdrawSkill.snapshotDrawDuration(player.getUniqueId(), projectile);
         }
     }
 
@@ -264,8 +256,9 @@ public class SkillBonusEventHandler implements Listener {
         UUID uuid = event.getPlayer().getUniqueId();
 
         // Check if player actually moved (not just head rotation)
-        boolean moved = event.getFrom().getBlockX() != event.getTo().getBlockX() ||
-                event.getFrom().getBlockZ() != event.getTo().getBlockZ();
+        boolean moved = event.getFrom().getX() != event.getTo().getX() ||
+                event.getFrom().getY() != event.getTo().getY() ||
+                event.getFrom().getZ() != event.getTo().getZ();
 
         if (SteadyAimSkill.hasActiveSkill(uuid)) {
             SteadyAimSkill.updatePlayerMovement(uuid, moved);

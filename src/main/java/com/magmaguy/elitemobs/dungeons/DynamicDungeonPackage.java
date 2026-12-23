@@ -6,9 +6,6 @@ import com.magmaguy.elitemobs.api.DungeonUninstallEvent;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.utils.EventCaller;
-import com.magmaguy.magmacore.util.Logger;
-import com.magmaguy.magmacore.util.WorldFolderResolver;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.io.File;
@@ -26,10 +23,10 @@ public class DynamicDungeonPackage extends EMPackage implements CombatContent {
         DungeonInstallEvent event = new DungeonInstallEvent(contentPackagesConfigFields);
         new EventCaller(event);
         contentPackagesConfigFields.simpleInstall();
-        player.sendMessage(DungeonsConfig.getDynamicDungeonInstalledMessage().replace("$name", contentPackagesConfigFields.getFilename()));
-        player.sendMessage(DungeonsConfig.getDynamicDungeonAccessMessage1());
-        player.sendMessage(DungeonsConfig.getDynamicDungeonAccessMessage2());
-        player.sendMessage(DungeonsConfig.getDynamicDungeonAccessMessage3());
+        notify(player, DungeonsConfig.getDynamicDungeonInstalledMessage().replace("$name", contentPackagesConfigFields.getFilename()));
+        notify(player, DungeonsConfig.getDynamicDungeonAccessMessage1());
+        notify(player, DungeonsConfig.getDynamicDungeonAccessMessage2());
+        notify(player, DungeonsConfig.getDynamicDungeonAccessMessage3());
         this.isInstalled = true;
     }
 
@@ -37,31 +34,30 @@ public class DynamicDungeonPackage extends EMPackage implements CombatContent {
     public void doUninstall(Player player) {
         DungeonUninstallEvent event = new DungeonUninstallEvent(contentPackagesConfigFields);
         new EventCaller(event);
+        if (event.isCancelled()) return;
         contentPackagesConfigFields.simpleUninstall();
         isInstalled = false;
-        player.sendMessage(DungeonsConfig.getContentUninstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
+        notify(player, DungeonsConfig.getContentUninstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
     }
 
     @Override
     public void baseInitialization() {
         File file = new File(MetadataHandler.PLUGIN.getDataFolder().getAbsolutePath() +
                 File.separatorChar + "world_blueprints" + File.separatorChar + contentPackagesConfigFields.getDungeonConfigFolderName());
-        if (!file.exists()) {
+        if (!file.exists() || !com.magmaguy.elitemobs.utils.WorldInstantiator.validateBlueprint(
+                contentPackagesConfigFields.getWorldName(), contentPackagesConfigFields.getDungeonConfigFolderName(),
+                contentPackagesConfigFields.getEnvironment())) {
             this.isDownloaded = false;
             this.isInstalled = false;
             return;
-        } else {
-            //Scans both legacy and Paper-26.1+ modern world layouts.
-            String instancedWorldPattern = java.util.regex.Pattern.quote(contentPackagesConfigFields.getWorldName()) + "_\\d+$";
-            for (String worldName : WorldFolderResolver.listAllWorldNames()) {
-                if (worldName.matches(instancedWorldPattern)) {
-                    WorldFolderResolver.deleteAllLayouts(worldName);
-                    Logger.info("Removing previously instanced world " + worldName);
-                }
-            }
         }
+        // A matching directory name does not establish ownership. Retain crash leftovers;
+        // the running instance lifecycle cleans up worlds it creates.
         this.isDownloaded = true;
         this.isInstalled = contentPackagesConfigFields.isEnabled();
+        com.magmaguy.elitemobs.utils.WorldInstantiator.convertBlueprint(
+                contentPackagesConfigFields.getWorldName(), contentPackagesConfigFields.getDungeonConfigFolderName(),
+                contentPackagesConfigFields.getEnvironment());
     }
 
     @Override

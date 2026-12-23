@@ -5,7 +5,6 @@ import com.magmaguy.elitemobs.api.ScriptZoneEnterEvent;
 import com.magmaguy.elitemobs.api.ScriptZoneLeaveEvent;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
-import com.magmaguy.elitemobs.powers.scripts.caching.ScriptTargetsBlueprint;
 import com.magmaguy.elitemobs.powers.scripts.caching.ScriptZoneBlueprint;
 import com.magmaguy.elitemobs.powers.scripts.enums.TargetType;
 import com.magmaguy.elitemobs.utils.EventCaller;
@@ -19,7 +18,9 @@ import lombok.Setter;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.BoundingBox;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -29,6 +30,8 @@ import java.util.stream.Collectors;
  * and triggering events when entities enter or leave the zone.
  */
 public class ScriptZone {
+
+    private static final double MAX_LOCAL_QUERY_EXTENT = 256;
 
     /** The blueprint defining this script zone. */
     @Getter
@@ -99,6 +102,15 @@ public class ScriptZone {
         zoneListenerTask.runTaskTimer(MetadataHandler.PLUGIN, 1, 1);
     }
 
+    /** Stops this zone's owned listener immediately during actor rollback or removal. */
+    public void shutdown() {
+        if (zoneListenerTask != null) {
+            zoneListenerTask.cancel();
+            zoneListenerTask = null;
+        }
+        if (entitiesInZone != null) entitiesInZone.clear();
+    }
+
     /**
      * Triggers a ScriptZoneEnterEvent when a living entity enters the zone.
      *
@@ -126,49 +138,28 @@ public class ScriptZone {
      * @param blueprintFromRequestingTarget The target blueprint requesting entities.
      * @return A collection of living entities within the zone.
      */
-    protected Collection<LivingEntity> getZoneEntities(ScriptActionData scriptActionData, ScriptTargetsBlueprint blueprintFromRequestingTarget) {
-        try {
-            switch (blueprintFromRequestingTarget.getTargetType()) {
-                case ZONE_FULL, ZONE_BORDER:
-                    return getEntitiesInArea(generateShapes(scriptActionData, false), blueprintFromRequestingTarget.getTargetType());
-                case INHERIT_SCRIPT_ZONE_FULL, INHERIT_SCRIPT_ZONE_BORDER:
-                    return getEntitiesInArea(generateShapes(scriptActionData.getInheritedScriptActionData(), false), blueprintFromRequestingTarget.getTargetType());
-                default:
-                    Logger.warn("Couldn't parse target type '" + blueprintFromRequestingTarget.getTargetType() + "' in script zone.");
-                    return Collections.emptyList();
-            }
-        } catch (Exception e) {
-            Logger.warn("Error retrieving zone entities: " + e.getMessage());
-            return Collections.emptyList();
-        }
+    protected Collection<LivingEntity> getZoneEntities(ScriptActionData data, TargetType targetType) {
+        return getEntitiesInArea(generateShapes(data, false), targetType);
     }
 
-    /**
-     * Retrieves locations within the zone based on the provided script action data and target.
-     *
-     * @param scriptActionData The data for the current script action.
-     * @param actionTarget     The action target requesting locations.
-     * @return A collection of locations within the zone.
-     */
-    protected Collection<Location> getZoneLocations(ScriptActionData scriptActionData, ScriptTargets actionTarget) {
-        try {
-            switch (actionTarget.getTargetBlueprint().getTargetType()) {
-                case ZONE_FULL:
-                    return consolidateLists(generateShapes(scriptActionData, false).stream().map(Shape::getLocations).collect(Collectors.toSet()));
-                case ZONE_BORDER:
-                    return consolidateLists(generateShapes(scriptActionData, false).stream().map(Shape::getEdgeLocations).collect(Collectors.toSet()));
-                case INHERIT_SCRIPT_ZONE_FULL:
-                    return consolidateLists(generateShapes(scriptActionData.getInheritedScriptActionData(), false).stream().map(Shape::getLocations).collect(Collectors.toSet()));
-                case INHERIT_SCRIPT_ZONE_BORDER:
-                    return consolidateLists(generateShapes(scriptActionData.getInheritedScriptActionData(), false).stream().map(Shape::getEdgeLocations).collect(Collectors.toSet()));
-                default:
-                    Logger.warn("Couldn't parse target type '" + actionTarget.getTargetBlueprint().getTargetType() + "' in script zone.");
-                    return Collections.emptyList();
+    protected Collection<Location> getZoneLocations(ScriptActionData data, TargetType targetType) {
+        return consolidateLists(generateShapes(data, false).stream()
+                .map(shape -> targetType == TargetType.ZONE_FULL ? shape.getLocations() : shape.getEdgeLocations())
+                .collect(Collectors.toSet()));
+    }
+
+    // Inspect captured centers or source locations; checking a world must not draw rays or build shapes.
+    boolean originWorldLost(ScriptActionData data) {
+        if (data.getShapesCachedByTarget() != null) {
+            for (Shape shape : data.getShapesCachedByTarget()) {
+                Location center = shape.getCenter();
+                if (center == null || center.getWorld() == null) return true;
             }
-        } catch (Exception e) {
-            Logger.warn("Error retrieving zone locations: " + e.getMessage());
-            return Collections.emptyList();
+        } else {
+            for (Location origin : targets.getTargetLocations(data))
+                if (origin == null || origin.getWorld() == null) return true;
         }
+        return false;
     }
 
     /**
@@ -332,13 +323,16 @@ public class ScriptZone {
      */
     private Collection<LivingEntity> getEntitiesInArea(List<Shape> shapes, TargetType targetType) {
         Set<LivingEntity> validatedEntities = new HashSet<>();
+        Map<World, Collection<? extends LivingEntity>> candidatesByWorld = new HashMap<>();
 
         for (Shape shape : shapes) {
-            Collection<? extends LivingEntity> livingEntities = zoneBlueprint.getFilter() != null ? switch (zoneBlueprint.getFilter()) {
+            Collection<? extends LivingEntity> livingEntities = localCandidates(shape);
+            if (livingEntities == null) livingEntities = candidatesByWorld.computeIfAbsent(
+                    shape.getCenter().getWorld(), world -> zoneBlueprint.getFilter() != null ? switch (zoneBlueprint.getFilter()) {
                 case PLAYER -> filterByPlayer(shape.getCenter());
                 case ELITE -> filterByElite(shape.getCenter());
                 case LIVING -> filterByLiving(shape.getCenter());
-            } : filterByLiving(shape.getCenter());
+            } : filterByLiving(shape.getCenter()));
 
             for (LivingEntity livingEntity : livingEntities) {
                 boolean contains = targetType.equals(TargetType.ZONE_FULL) ? shape.contains(livingEntity) : shape.borderContains(livingEntity);
@@ -348,6 +342,33 @@ public class ScriptZone {
             }
         }
         return validatedEntities;
+    }
+
+    /** Null retains the existing per-evaluation world fallback for unbounded or very broad shapes. */
+    private Collection<LivingEntity> localCandidates(Shape shape) {
+        World world = shape.getCenter().getWorld();
+        BoundingBox bounds = shape.getEntityQueryBounds();
+        if (world == null || bounds == null || bounds.getWidthX() > MAX_LOCAL_QUERY_EXTENT
+                || bounds.getHeight() > MAX_LOCAL_QUERY_EXTENT || bounds.getWidthZ() > MAX_LOCAL_QUERY_EXTENT) {
+            return null;
+        }
+        double minX = Math.nextDown(bounds.getMinX());
+        double minY = Math.nextDown(bounds.getMinY());
+        double minZ = Math.nextDown(bounds.getMinZ());
+        double maxX = Math.nextUp(bounds.getMaxX());
+        double maxY = Math.nextUp(bounds.getMaxY());
+        double maxZ = Math.nextUp(bounds.getMaxZ());
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) return null;
+        BoundingBox queryBounds = new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ);
+        return world.getNearbyEntities(queryBounds, entity -> entity instanceof LivingEntity).stream()
+                .map(entity -> (LivingEntity) entity)
+                .filter(entity -> zoneBlueprint.getFilter() == null || switch (zoneBlueprint.getFilter()) {
+                    case PLAYER -> entity instanceof Player;
+                    case ELITE -> EntityTracker.getEliteMobEntity(entity) != null;
+                    case LIVING -> true;
+                })
+                .toList();
     }
 
     /**
@@ -375,10 +396,8 @@ public class ScriptZone {
     private Collection<LivingEntity> filterByElite(Location center) {
         World world = center.getWorld();
         if (world != null) {
-            return world.getEntities().stream()
-                    .filter(entity -> entity instanceof LivingEntity)
+            return world.getLivingEntities().stream()
                     .filter(entity -> EntityTracker.getEliteMobEntity(entity) != null)
-                    .map(entity -> (LivingEntity) entity)
                     .collect(Collectors.toList());
         } else {
             Logger.warn("World is null in filterByElite.");

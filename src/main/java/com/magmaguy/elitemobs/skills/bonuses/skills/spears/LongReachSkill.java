@@ -2,6 +2,7 @@ package com.magmaguy.elitemobs.skills.bonuses.skills.spears;
 
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
@@ -26,7 +27,11 @@ public class LongReachSkill extends SkillBonus {
 
     public static final String SKILL_ID = "spears_long_reach";
     public static final String MODIFIER_KEY_STRING = "long_reach_range";
-    private static final double BASE_REACH_BONUS = 1.0; // 1.0 block extra reach
+    // Extra blocks of reach: 0.5 plus 0.01 per skill level (1.0 at level 50, 1.5 at level 100)
+    private static final double REACH_BONUS_BASE = 0.5;
+    private static final double REACH_BONUS_PER_LEVEL = 0.01;
+    // Used only if the skill is missing from the registry when the modifier is applied
+    private static final double BASE_REACH_BONUS = 1.0;
 
     private static final Set<UUID> activePlayers = ConcurrentHashMap.newKeySet();
 
@@ -37,10 +42,8 @@ public class LongReachSkill extends SkillBonus {
     }
 
     public double getReachBonus(int skillLevel) {
-        if (configFields != null) return configFields.calculateValue(skillLevel);
-        // Extra blocks of reach, not a damage value. Hardcoded rather than read from config so
-        // every server runs the same numbers while the rebalance is being validated.
-        return scaled(BASE_REACH_BONUS, 0.01, skillLevel);
+        // Extra blocks of reach, not a damage value
+        return scaled(REACH_BONUS_BASE, REACH_BONUS_PER_LEVEL, 10.0, skillLevel);
     }
 
     /**
@@ -86,8 +89,9 @@ public class LongReachSkill extends SkillBonus {
     @Override
     public void applyBonus(Player player, int skillLevel) {
         activePlayers.add(player.getUniqueId());
-        // Apply reach bonus if player is already holding a spear
-        if (player.getInventory().getItemInMainHand().getType().name().endsWith("_SPEAR")) {
+        // Apply reach bonus if player is already holding a spear. Staves share the spear item, so
+        // resolve the weapon instead of reading its material.
+        if (WeaponIdentityResolver.progressionSkill(player.getInventory().getItemInMainHand()) == SkillType.SPEARS) {
             applyReachBonus(player, skillLevel);
         }
     }
@@ -132,11 +136,6 @@ public class LongReachSkill extends SkillBonus {
     @Override
     public boolean affectsDamage() {
         return false; // This is a utility skill
-    }
-
-    @Override
-    public TestStrategy getTestStrategy() {
-        return TestStrategy.ATTRIBUTE_CHECK;
     }
 
     @Override

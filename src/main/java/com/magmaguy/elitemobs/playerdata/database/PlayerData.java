@@ -1,14 +1,21 @@
 package com.magmaguy.elitemobs.playerdata.database;
 
 import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.elitemobs.api.PlayerDataLoadedEvent;
 import com.magmaguy.elitemobs.dungeons.DungeonBossLockout;
 import com.magmaguy.elitemobs.instanced.MatchInstance;
+import com.magmaguy.elitemobs.playerdata.database.storage.CooldownCodec;
+import com.magmaguy.elitemobs.playerdata.database.storage.LockoutCodec;
+import com.magmaguy.elitemobs.playerdata.database.storage.QuestStatusCodec;
+import com.magmaguy.elitemobs.playerdata.database.storage.StoredValue;
+import com.magmaguy.elitemobs.playerdata.database.storage.StoredValueReader;
 import com.magmaguy.elitemobs.quests.CustomQuest;
 import com.magmaguy.elitemobs.quests.Quest;
 import com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns;
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.CombatLevelCalculator;
 import com.magmaguy.elitemobs.utils.ConfigurationLocation;
-import com.magmaguy.elitemobs.utils.ObjectSerializer;
+import com.google.gson.JsonElement;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
 import lombok.Setter;
@@ -43,8 +50,13 @@ public class PlayerData {
     private static final String PLAYER_DATA_TABLE_NAME = "PlayerData";
     @Getter
     private static final ConcurrentHashMap<UUID, PlayerData> playerDataHashMap = new ConcurrentHashMap<>();
-    private static final Set<UUID> loadingPlayers = ConcurrentHashMap.newKeySet();
+    private static final Map<UUID, PlayerData> loadingPlayers = new ConcurrentHashMap<>();
     private static final Map<UUID, List<DeferredDatabaseValue>> deferredDatabaseValues = new HashMap<>();
+    /*
+     * Stored values that could not be read for a player. Their stored value is kept as it is: writes to that value
+     * are skipped until the player's next login, unless an admin resets it.
+     */
+    private static final Map<UUID, Set<StoredValue>> unreadableStoredValues = new ConcurrentHashMap<>();
     // Currency stored as cents (1.00 coin = 100 cents) to eliminate IEEE 754 drift.
     private long currencyCents;
     @Getter
@@ -68,6 +80,11 @@ public class PlayerData {
     @Getter
     @Setter
     private List<Quest> quests = new ArrayList<>();
+    // Saved quest records whose content is not loaded, written back unchanged with every quest save.
+    private List<JsonElement> unresolvedQuestRecords = new ArrayList<>();
+    // The quest the player last chose to track, QuestStatusCodec.UNTRACKED, or null for no record. Saved with the quests.
+    private String trackedQuestRecord;
+    private boolean skippedQuestsReported = false;
     @Getter
     @Setter
     private PlayerQuestCooldowns playerQuestCooldowns = null;
@@ -92,32 +109,82 @@ public class PlayerData {
 
     // Skill XP fields - each skill has independent progression
     @Getter
-    @Setter
     private long skillXP_ARMOR = 0;
     @Getter
-    @Setter
     private long skillXP_SWORDS = 0;
     @Getter
-    @Setter
     private long skillXP_AXES = 0;
     @Getter
-    @Setter
     private long skillXP_BOWS = 0;
     @Getter
-    @Setter
     private long skillXP_CROSSBOWS = 0;
     @Getter
-    @Setter
     private long skillXP_TRIDENTS = 0;
     @Getter
-    @Setter
     private long skillXP_HOES = 0;
     @Getter
-    @Setter
     private long skillXP_MACES = 0;
     @Getter
-    @Setter
     private long skillXP_SPEARS = 0;
+    @Getter
+    private long skillXP_STAVES = 0;
+    @Getter
+    private long skillXP_WANDS = 0;
+
+    public void setSkillXP_ARMOR(long xp) {
+        skillXP_ARMOR = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_SWORDS(long xp) {
+        skillXP_SWORDS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_AXES(long xp) {
+        skillXP_AXES = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_BOWS(long xp) {
+        skillXP_BOWS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_CROSSBOWS(long xp) {
+        skillXP_CROSSBOWS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_TRIDENTS(long xp) {
+        skillXP_TRIDENTS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_HOES(long xp) {
+        skillXP_HOES = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_MACES(long xp) {
+        skillXP_MACES = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_SPEARS(long xp) {
+        skillXP_SPEARS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_STAVES(long xp) {
+        skillXP_STAVES = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
+
+    public void setSkillXP_WANDS(long xp) {
+        skillXP_WANDS = xp;
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
+    }
 
     // Skill bonus selections - JSON string mapping skill types to selected skill IDs
     @Getter
@@ -143,7 +210,8 @@ public class PlayerData {
         PermissionAttachment permissionAttachment = player.addAttachment(MetadataHandler.PLUGIN);
         permissionAttachment.setPermission("elitequest.*", false);
         String playerName = player.getName();
-        if (!loadingPlayers.add(uuid)) return;
+        if (loadingPlayers.putIfAbsent(uuid, this) != null) return;
+        unreadableStoredValues.remove(uuid);
         new BukkitRunnable() {
             @Override
             public void run() {
@@ -151,27 +219,44 @@ public class PlayerData {
                     boolean exists = PlayerDataRepository.readPlayer(uuid, resultSet -> readExistingData(uuid, resultSet));
                     if (!exists) writeNewData(uuid, playerName);
 
-                    synchronized (PlayerDataRepository.monitor()) {
-                        List<DeferredDatabaseValue> deferred = deferredDatabaseValues.remove(uuid);
-                        if (deferred != null && !deferred.isEmpty()) {
-                            for (DeferredDatabaseValue value : deferred)
-                                PlayerDataRepository.updateNow(uuid, value.column(), value.value());
-                            PlayerDataRepository.readPlayer(uuid, resultSet -> readExistingData(uuid, resultSet));
+                    while (true) {
+                        List<DeferredDatabaseValue> deferred;
+                        synchronized (PlayerDataRepository.stateMonitor()) {
+                            if (loadingPlayers.get(uuid) != PlayerData.this) return;
+                            deferred = deferredDatabaseValues.remove(uuid);
+                            if (deferred == null || deferred.isEmpty()) {
+                                databaseDataLoaded = true;
+                                playerDataHashMap.put(uuid, PlayerData.this);
+                                CombatLevelCalculator.invalidateOnlineCombatLevel();
+                                loadingPlayers.remove(uuid, PlayerData.this);
+                                break;
+                            }
                         }
-                        databaseDataLoaded = true;
-                        playerDataHashMap.put(uuid, PlayerData.this);
-                        loadingPlayers.remove(uuid);
+                        // New writes are deferred into the next batch while this one is persisted.
+                        // Publish only after all batches are replayed, without blocking state access on SQL.
+                        try {
+                            for (DeferredDatabaseValue value : deferred)
+                                PlayerDataRepository.updateNow(uuid, value.values());
+                        } catch (RuntimeException failure) {
+                            synchronized (PlayerDataRepository.stateMonitor()) {
+                                List<DeferredDatabaseValue> newer = deferredDatabaseValues.remove(uuid);
+                                if (newer != null) deferred.addAll(newer);
+                                deferredDatabaseValues.put(uuid, deferred);
+                            }
+                            throw failure;
+                        }
+                        PlayerDataRepository.readPlayer(uuid, resultSet -> readExistingData(uuid, resultSet));
                     }
                 } catch (Exception e) {
                     Logger.warn("Something went wrong while generating a new player entry. This is bad! Tell the dev.");
                     Logger.warn(e.getClass().getName() + ": " + e.getMessage());
-                    playerDataHashMap.remove(uuid, PlayerData.this);
-                    synchronized (PlayerDataRepository.monitor()) {
-                        loadingPlayers.remove(uuid);
-                        deferredDatabaseValues.remove(uuid);
+                    if (playerDataHashMap.remove(uuid, PlayerData.this))
+                        CombatLevelCalculator.invalidateOnlineCombatLevel();
+                    synchronized (PlayerDataRepository.stateMonitor()) {
+                        loadingPlayers.remove(uuid, PlayerData.this);
                     }
                 }
-                if (databaseDataLoaded) scheduleBukkitInitialization(uuid);
+                if (databaseDataLoaded) scheduleBukkitInitialization(uuid, player);
             }
         }.runTaskAsynchronously(MetadataHandler.PLUGIN);
     }
@@ -181,11 +266,15 @@ public class PlayerData {
     }
 
     public static void updateQuestStatus(UUID uuid) {
-        List<Quest> playerQuests = getQuests(uuid);
+        PlayerData playerData = playerDataHashMap.get(uuid);
+        // A player who is not loaded has no quest changes to save: their stored quests are already current.
+        if (playerData == null) return;
+        List<Quest> playerQuests = playerData.quests == null ? new ArrayList<>() : playerData.quests;
         try {
-            setDatabaseValue(uuid, "QuestStatus", ObjectSerializer.toString((ArrayList) playerQuests));
-            if (playerDataHashMap.containsKey(uuid))
-                playerDataHashMap.get(uuid).quests = playerQuests;
+            if (!isUnreadable(uuid, StoredValue.QUESTS))
+                setDatabaseValue(uuid, StoredValue.QUESTS.jsonColumn(),
+                        QuestStatusCodec.encode(playerQuests, playerData.unresolvedQuestRecords, playerData.trackedQuestRecord));
+            playerData.quests = playerQuests;
         } catch (Exception ex) {
             Logger.warn("Failed to serialize player quest data!");
             ex.printStackTrace();
@@ -193,7 +282,10 @@ public class PlayerData {
     }
 
     public static void clearPlayerData(UUID uuid) {
+        Quest.releasePlayerSession(uuid);
         playerDataHashMap.remove(uuid);
+        unreadableStoredValues.remove(uuid);
+        CombatLevelCalculator.invalidateOnlineCombatLevel();
     }
 
     public static boolean isInMemory(Player player) {
@@ -241,17 +333,28 @@ public class PlayerData {
 
     public static void setCurrency(UUID uuid, double currency) {
         long cents = Math.round(currency * 100.0);
-        setDatabaseValue(uuid, "CurrencyCents", cents);
-        // TODO: remove dual-write of CurrencyV2 in EliteMobs 11.x (kept for downgrade safety)
-        setDatabaseValue(uuid, "CurrencyV2", cents / 100.0);
+        setDatabaseValues(uuid, Map.of("CurrencyCents", cents, "CurrencyV2", cents / 100.0));
         if (playerDataHashMap.containsKey(uuid))
             playerDataHashMap.get(uuid).currencyCents = cents;
+    }
+
+    /** One native economy snapshot keeps accepted proceeds and collected debt in the same SQL update. */
+    public static void setCurrencyAndGamblingDebt(UUID uuid, double currency, double debt) {
+        long currencyValue = Math.round(currency * 100.0);
+        long debtValue = Math.round(Math.max(0, Math.min(500, debt)) * 100.0);
+        setDatabaseValues(uuid, Map.of("CurrencyCents", currencyValue, "CurrencyV2", currencyValue / 100.0,
+                "GamblingDebtCents", debtValue, "GamblingDebt", debtValue / 100.0));
+        PlayerData loaded = playerDataHashMap.get(uuid);
+        if (loaded != null) {
+            loaded.currencyCents = currencyValue;
+            loaded.gamblingDebtCents = debtValue;
+        }
     }
 
     public static List<Quest> getQuests(UUID uuid) {
         try {
             if (!isInMemory(uuid))
-                return (List<Quest>) ObjectSerializer.fromString((String) getDatabaseBlob(uuid, "QuestStatus"));
+                return readStoredQuests(uuid);
             if (playerDataHashMap.get(uuid) == null) return new ArrayList<>();
             return playerDataHashMap.get(uuid).quests == null ? new ArrayList<>() : playerDataHashMap.get(uuid).quests;
         } catch (Exception ex) {
@@ -273,7 +376,7 @@ public class PlayerData {
         List<Quest> questList = null;
         try {
             if (!isInMemory(uuid))
-                questList = (List<Quest>) ObjectSerializer.fromString((String) getDatabaseBlob(uuid, "QuestStatus"));
+                questList = readStoredQuests(uuid);
             else
                 questList = playerDataHashMap.get(uuid).quests;
         } catch (Exception ex) {
@@ -286,11 +389,18 @@ public class PlayerData {
     }
 
     public static void resetQuests(UUID uuid) {
+        Quest.releasePlayerSession(uuid);
         ArrayList<Quest> resetQuests = new ArrayList<>();
         try {
-            setDatabaseValue(uuid, "QuestStatus", ObjectSerializer.toString(resetQuests));
-            if (playerDataHashMap.containsKey(uuid))
-                playerDataHashMap.get(uuid).quests = resetQuests;
+            // An explicit reset replaces the stored quests, including any that could not be read.
+            setDatabaseValue(uuid, StoredValue.QUESTS.jsonColumn(), QuestStatusCodec.encode(resetQuests, List.of()));
+            clearUnreadable(uuid, StoredValue.QUESTS);
+            PlayerData playerData = playerDataHashMap.get(uuid);
+            if (playerData != null) {
+                playerData.quests = resetQuests;
+                playerData.unresolvedQuestRecords = new ArrayList<>();
+                playerData.trackedQuestRecord = null; // The reset document above holds no record either.
+            }
         } catch (Exception ex) {
             Logger.warn("Failed to reset player quest data!");
             ex.printStackTrace();
@@ -299,11 +409,32 @@ public class PlayerData {
 
     public static void removeQuest(UUID uuid, Quest quest) {
         if (quest == null) return;
+        if (quest instanceof CustomQuest customQuest) customQuest.releaseTemporaryPermissions();
         playerDataHashMap.get(uuid).quests.removeIf(iteratedQuest -> iteratedQuest.getQuestID().equals(quest.getQuestID()));
         updateQuestStatus(uuid);
     }
 
+    /** The saved tracked-quest record: a quest id, {@link QuestStatusCodec#UNTRACKED}, or null for none. */
+    @Nullable
+    public static String getTrackedQuestRecord(UUID uuid) {
+        PlayerData playerData = playerDataHashMap.get(uuid);
+        return playerData == null ? null : playerData.trackedQuestRecord;
+    }
+
+    /**
+     * Saves which quest the player tracks, with their quests, so the tracker returns after a relog or reload. A quest
+     * id or {@link QuestStatusCodec#UNTRACKED}; an unchanged record writes nothing.
+     */
+    public static void setTrackedQuestRecord(UUID uuid, String record) {
+        PlayerData playerData = playerDataHashMap.get(uuid);
+        if (playerData == null || !QuestStatusCodec.validTrackedRecord(record)) return;
+        if (record.equals(playerData.trackedQuestRecord)) return;
+        playerData.trackedQuestRecord = record;
+        updateQuestStatus(uuid);
+    }
+
     public static void addQuest(UUID uuid, Quest quest) {
+        if (playerDataHashMap.get(uuid).quests.stream().anyMatch(current -> current.getQuestID().equals(quest.getQuestID()))) return;
         playerDataHashMap.get(uuid).quests.add(quest);
         updateQuestStatus(uuid);
     }
@@ -316,7 +447,8 @@ public class PlayerData {
     public static PlayerQuestCooldowns getPlayerQuestCooldowns(UUID uuid) {
         try {
             if (!isInMemory(uuid))
-                return (PlayerQuestCooldowns) ObjectSerializer.fromString((String) getDatabaseBlob(uuid, "PlayerQuestCooldowns"));
+                return readFromDatabase(uuid, StoredValue.QUEST_COOLDOWNS, CooldownCodec::decode,
+                        CooldownCodec::fromLegacy).value();
             if (playerDataHashMap.get(uuid) == null) return PlayerQuestCooldowns.initializePlayer();
             return playerDataHashMap.get(uuid).playerQuestCooldowns == null ? PlayerQuestCooldowns.initializePlayer() : playerDataHashMap.get(uuid).playerQuestCooldowns;
         } catch (Exception ex) {
@@ -325,12 +457,15 @@ public class PlayerData {
     }
 
     public static void resetPlayerQuestCooldowns(UUID uuid) {
+        // An explicit reset replaces the stored cooldowns, including ones that could not be read.
+        clearUnreadable(uuid, StoredValue.QUEST_COOLDOWNS);
         updatePlayerQuestCooldowns(uuid, PlayerQuestCooldowns.initializePlayer());
     }
 
     public static void updatePlayerQuestCooldowns(UUID uuid, PlayerQuestCooldowns playerQuestCooldowns) {
         try {
-            setDatabaseValue(uuid, "PlayerQuestCooldowns", ObjectSerializer.toString(playerQuestCooldowns));
+            if (!isUnreadable(uuid, StoredValue.QUEST_COOLDOWNS))
+                setDatabaseValue(uuid, StoredValue.QUEST_COOLDOWNS.jsonColumn(), CooldownCodec.encode(playerQuestCooldowns));
             if (playerDataHashMap.containsKey(uuid))
                 playerDataHashMap.get(uuid).playerQuestCooldowns = playerQuestCooldowns;
         } catch (Exception ex) {
@@ -342,8 +477,11 @@ public class PlayerData {
     @Nullable
     public static DungeonBossLockout getDungeonBossLockout(UUID uuid) {
         try {
-            if (!isInMemory(uuid))
-                return (DungeonBossLockout) ObjectSerializer.fromString((String) getDatabaseBlob(uuid, "DungeonBossLockouts"));
+            if (!isInMemory(uuid)) {
+                DungeonBossLockout stored = readFromDatabase(uuid, StoredValue.DUNGEON_BOSS_LOCKOUTS,
+                        LockoutCodec::decodeDungeonBossLockout, LockoutCodec::fromLegacyDungeonBossLockout).value();
+                return stored == null ? new DungeonBossLockout() : stored;
+            }
             if (playerDataHashMap.get(uuid) == null) return new DungeonBossLockout();
             return playerDataHashMap.get(uuid).dungeonBossLockout == null ? new DungeonBossLockout() : playerDataHashMap.get(uuid).dungeonBossLockout;
         } catch (Exception ex) {
@@ -355,7 +493,9 @@ public class PlayerData {
         try {
             // Clean up expired lockouts before saving
             dungeonBossLockout.cleanupExpiredLockouts();
-            setDatabaseValue(uuid, "DungeonBossLockouts", ObjectSerializer.toString(dungeonBossLockout));
+            if (!isUnreadable(uuid, StoredValue.DUNGEON_BOSS_LOCKOUTS))
+                setDatabaseValue(uuid, StoredValue.DUNGEON_BOSS_LOCKOUTS.jsonColumn(),
+                        LockoutCodec.encode(dungeonBossLockout.getLockouts()));
             if (playerDataHashMap.containsKey(uuid))
                 playerDataHashMap.get(uuid).dungeonBossLockout = dungeonBossLockout;
         } catch (Exception ex) {
@@ -367,8 +507,11 @@ public class PlayerData {
     @Nullable
     public static com.magmaguy.elitemobs.quests.QuestLockout getQuestLockout(UUID uuid) {
         try {
-            if (!isInMemory(uuid))
-                return (com.magmaguy.elitemobs.quests.QuestLockout) ObjectSerializer.fromString((String) getDatabaseBlob(uuid, "QuestLockouts"));
+            if (!isInMemory(uuid)) {
+                com.magmaguy.elitemobs.quests.QuestLockout stored = readFromDatabase(uuid, StoredValue.QUEST_LOCKOUTS,
+                        LockoutCodec::decodeQuestLockout, LockoutCodec::fromLegacyQuestLockout).value();
+                return stored == null ? new com.magmaguy.elitemobs.quests.QuestLockout() : stored;
+            }
             if (playerDataHashMap.get(uuid) == null) return new com.magmaguy.elitemobs.quests.QuestLockout();
             return playerDataHashMap.get(uuid).questLockout == null ? new com.magmaguy.elitemobs.quests.QuestLockout() : playerDataHashMap.get(uuid).questLockout;
         } catch (Exception ex) {
@@ -377,6 +520,8 @@ public class PlayerData {
     }
 
     public static void resetQuestLockouts(UUID uuid) {
+        // An explicit reset replaces the stored lockouts, including ones that could not be read.
+        clearUnreadable(uuid, StoredValue.QUEST_LOCKOUTS);
         updateQuestLockout(uuid, new com.magmaguy.elitemobs.quests.QuestLockout());
     }
 
@@ -384,7 +529,8 @@ public class PlayerData {
         try {
             // Clean up expired lockouts before saving
             questLockout.cleanupExpiredLockouts();
-            setDatabaseValue(uuid, "QuestLockouts", ObjectSerializer.toString(questLockout));
+            if (!isUnreadable(uuid, StoredValue.QUEST_LOCKOUTS))
+                setDatabaseValue(uuid, StoredValue.QUEST_LOCKOUTS.jsonColumn(), LockoutCodec.encode(questLockout.getLockouts()));
             if (playerDataHashMap.containsKey(uuid))
                 playerDataHashMap.get(uuid).questLockout = questLockout;
         } catch (Exception ex) {
@@ -394,21 +540,83 @@ public class PlayerData {
     }
 
     public static void setDatabaseValue(UUID uuid, String key, Object value) {
-        if ("Score".equals(key) && value instanceof Number number)
+        setDatabaseValues(uuid, java.util.Collections.singletonMap(key, value));
+    }
+
+    private static void setDatabaseValues(UUID uuid, Map<String, Object> values) {
+        if (values.get("Score") instanceof Number number)
             PlayerDataRepository.updateCachedScore(uuid, number.intValue());
-        synchronized (PlayerDataRepository.monitor()) {
-            if (loadingPlayers.contains(uuid)) {
+        Map<String, Object> snapshot = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(values));
+        synchronized (PlayerDataRepository.stateMonitor()) {
+            if (loadingPlayers.containsKey(uuid)) {
                 deferredDatabaseValues.computeIfAbsent(uuid, ignored -> new ArrayList<>())
-                        .add(new DeferredDatabaseValue(key, value));
+                        .add(new DeferredDatabaseValue(snapshot));
                 return;
             }
         }
-        PlayerDataRepository.enqueueUpdate(uuid, key, value);
+        PlayerDataRepository.enqueueUpdate(uuid, snapshot);
     }
 
     private static Object getDatabaseBlob(UUID uuid, String value) {
         byte[] bytes = (byte[]) PlayerDataRepository.getBlob(uuid, value);
         return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    // ==================== STORED QUEST, COOLDOWN AND LOCKOUT VALUES ====================
+
+    private static boolean isUnreadable(UUID uuid, StoredValue storedValue) {
+        Set<StoredValue> unreadable = unreadableStoredValues.get(uuid);
+        return unreadable != null && unreadable.contains(storedValue);
+    }
+
+    private static void clearUnreadable(UUID uuid, StoredValue storedValue) {
+        Set<StoredValue> unreadable = unreadableStoredValues.get(uuid);
+        if (unreadable != null) unreadable.remove(storedValue);
+    }
+
+    /** Keeps the stored value untouched: it is not written again until the player's next login or an admin reset. */
+    private static void markUnreadable(UUID uuid, StoredValue storedValue, String failure) {
+        if (!unreadableStoredValues.computeIfAbsent(uuid, ignored -> ConcurrentHashMap.newKeySet()).add(storedValue))
+            return;
+        Logger.warn("Could not read the stored " + storedValue.description() + " of player " + uuid + ": " + failure
+                + ". The stored data is kept unchanged. This player has no " + storedValue.description()
+                + " until it can be read, and changes to them are not saved until their next login.");
+    }
+
+    /** Reads one value for a player who is not loaded. Nothing is migrated or written. */
+    private static <T> StoredValueReader.Outcome<T> readFromDatabase(UUID uuid, StoredValue storedValue,
+                                                                     StoredValueReader.JsonDecoder<T> decoder,
+                                                                     StoredValueReader.LegacyConverter converter) {
+        String json = getDatabaseString(uuid, storedValue.jsonColumn());
+        String legacy = json == null ? (String) getDatabaseBlob(uuid, storedValue.legacyColumn()) : null;
+        StoredValueReader.Outcome<T> outcome = StoredValueReader.read(storedValue, json, legacy, decoder, converter);
+        if (outcome.failed()) markUnreadable(uuid, storedValue, outcome.failure());
+        return outcome;
+    }
+
+    private static List<Quest> readStoredQuests(UUID uuid) {
+        QuestStatusCodec.Decoded decoded = readFromDatabase(uuid, StoredValue.QUESTS, QuestStatusCodec::decode,
+                QuestStatusCodec::fromLegacy).value();
+        return decoded == null ? new ArrayList<>() : decoded.quests();
+    }
+
+    /**
+     * Reads one value from the row being loaded. A value found only in the legacy column is converted, and its JSON
+     * is queued for the JSON column on the normal player write path. A value that cannot be read is left as stored.
+     */
+    private static <T> StoredValueReader.Outcome<T> readFromRow(UUID uuid, ResultSet resultSet, StoredValue storedValue,
+                                                                StoredValueReader.JsonDecoder<T> decoder,
+                                                                StoredValueReader.LegacyConverter converter) throws SQLException {
+        String json = resultSet.getString(storedValue.jsonColumn());
+        String legacy = null;
+        if (json == null) {
+            byte[] legacyBytes = resultSet.getBytes(storedValue.legacyColumn());
+            if (legacyBytes != null) legacy = new String(legacyBytes, StandardCharsets.UTF_8);
+        }
+        StoredValueReader.Outcome<T> outcome = StoredValueReader.read(storedValue, json, legacy, decoder, converter);
+        if (outcome.failed()) markUnreadable(uuid, storedValue, outcome.failure());
+        else if (outcome.migratedJson() != null) setDatabaseValue(uuid, storedValue.jsonColumn(), outcome.migratedJson());
+        return outcome;
     }
 
     public static int getScore(UUID uuid) {
@@ -653,6 +861,8 @@ public class PlayerData {
             case HOES -> playerData.skillXP_HOES;
             case MACES -> playerData.skillXP_MACES;
             case SPEARS -> playerData.skillXP_SPEARS;
+            case STAVES -> playerData.skillXP_STAVES;
+            case WANDS -> playerData.skillXP_WANDS;
         };
     }
 
@@ -661,15 +871,17 @@ public class PlayerData {
      */
     private static void setSkillXPByType(PlayerData playerData, SkillType skillType, long xp) {
         switch (skillType) {
-            case ARMOR -> playerData.skillXP_ARMOR = xp;
-            case SWORDS -> playerData.skillXP_SWORDS = xp;
-            case AXES -> playerData.skillXP_AXES = xp;
-            case BOWS -> playerData.skillXP_BOWS = xp;
-            case CROSSBOWS -> playerData.skillXP_CROSSBOWS = xp;
-            case TRIDENTS -> playerData.skillXP_TRIDENTS = xp;
-            case HOES -> playerData.skillXP_HOES = xp;
-            case MACES -> playerData.skillXP_MACES = xp;
-            case SPEARS -> playerData.skillXP_SPEARS = xp;
+            case ARMOR -> playerData.setSkillXP_ARMOR(xp);
+            case SWORDS -> playerData.setSkillXP_SWORDS(xp);
+            case AXES -> playerData.setSkillXP_AXES(xp);
+            case BOWS -> playerData.setSkillXP_BOWS(xp);
+            case CROSSBOWS -> playerData.setSkillXP_CROSSBOWS(xp);
+            case TRIDENTS -> playerData.setSkillXP_TRIDENTS(xp);
+            case HOES -> playerData.setSkillXP_HOES(xp);
+            case MACES -> playerData.setSkillXP_MACES(xp);
+            case SPEARS -> playerData.setSkillXP_SPEARS(xp);
+            case STAVES -> playerData.setSkillXP_STAVES(xp);
+            case WANDS -> playerData.setSkillXP_WANDS(xp);
         }
     }
 
@@ -728,9 +940,7 @@ public class PlayerData {
         // Clamp debt to valid range (0 to max debt)
         debt = Math.max(0, Math.min(500, debt));
         long cents = Math.round(debt * 100.0);
-        setDatabaseValue(uuid, "GamblingDebtCents", cents);
-        // TODO: remove dual-write of GamblingDebt in EliteMobs 11.x (kept for downgrade safety)
-        setDatabaseValue(uuid, "GamblingDebt", cents / 100.0);
+        setDatabaseValues(uuid, Map.of("GamblingDebtCents", cents, "GamblingDebt", cents / 100.0));
         if (playerDataHashMap.containsKey(uuid))
             playerDataHashMap.get(uuid).gamblingDebtCents = cents;
     }
@@ -790,8 +1000,9 @@ public class PlayerData {
     public static void initializeDatabaseConnection() {
         new File(MetadataHandler.PLUGIN.getDataFolder().getPath() + "/data").mkdirs();
         try {
-            Logger.info("Opened database successfully");
+            PlayerDataRepository.beginInitialization();
             GenerateDatabase.generate();
+            Logger.info("Opened database successfully");
             PlayerDataRepository.migrateCurrencyToCents();
             // Legacy import owns one transaction and completes before any asynchronous player load
             // can observe or modify the migrated rows.
@@ -807,12 +1018,18 @@ public class PlayerData {
     }
 
     public static void closeConnection() {
-        synchronized (PlayerDataRepository.monitor()) {
+        Map<UUID, List<DeferredDatabaseValue>> remaining;
+        synchronized (PlayerDataRepository.stateMonitor()) {
             playerDataHashMap.clear();
+            unreadableStoredValues.clear();
+            CombatLevelCalculator.invalidateOnlineCombatLevel();
             loadingPlayers.clear();
+            remaining = new HashMap<>(deferredDatabaseValues);
             deferredDatabaseValues.clear();
-            PlayerDataRepository.close();
         }
+        remaining.forEach((uuid, updates) -> updates.forEach(update ->
+                PlayerDataRepository.enqueueUpdate(uuid, update.values())));
+        PlayerDataRepository.close();
     }
 
     private void readExistingData(UUID uuid, ResultSet resultSet) throws Exception {
@@ -826,33 +1043,27 @@ public class PlayerData {
         dungeonsCompleted = resultSet.getInt("DungeonsCompleted");
         backTeleportLocation = ConfigurationLocation.serialize(resultSet.getString("BackTeleportLocation"));
 
-        if (resultSet.getBytes("QuestStatus") != null) {
-            try {
-                quests = (List<Quest>) ObjectSerializer.fromString(new String(resultSet.getBytes("QuestStatus"), StandardCharsets.UTF_8));
-            } catch (Exception ex) {
-                Logger.warn("Failed to deserialize quest data for player " + uuid + "! This player's quest data will be wiped to prevent future errors.");
-                try {
-                    resetQuests(uuid);
-                } catch (Exception ex2) {
-                    Logger.warn("Failed to reset quest data! Ironic.");
-                    ex2.printStackTrace();
-                }
+        StoredValueReader.Outcome<QuestStatusCodec.Decoded> storedQuests = readFromRow(uuid, resultSet,
+                StoredValue.QUESTS, QuestStatusCodec::decode, QuestStatusCodec::fromLegacy);
+        if (storedQuests.failed()) {
+            quests = new ArrayList<>();
+            unresolvedQuestRecords = new ArrayList<>();
+        } else if (storedQuests.value() != null) {
+            quests = storedQuests.value().quests();
+            unresolvedQuestRecords = new ArrayList<>(storedQuests.value().unresolved());
+            trackedQuestRecord = storedQuests.value().tracked();
+            if (!storedQuests.value().skipped().isEmpty() && !skippedQuestsReported) {
+                skippedQuestsReported = true;
+                Logger.warn("Player " + uuid + " has saved quests whose content is not loaded: "
+                        + String.join("; ", storedQuests.value().skipped())
+                        + ". They stay saved unchanged and come back when that content is loaded again.");
             }
         }
 
-        if (resultSet.getBytes("PlayerQuestCooldowns") != null) {
-            try {
-                playerQuestCooldowns = (PlayerQuestCooldowns) ObjectSerializer.fromString(new String(resultSet.getBytes("PlayerQuestCooldowns"), StandardCharsets.UTF_8));
-            } catch (Exception exception) {
-                Logger.warn("Failed to get player quest cooldowns!  ! This player's quest cooldowns will be wiped to prevent future errors.");
-                try {
-                    resetPlayerQuestCooldowns(uuid);
-                } catch (Exception ex2) {
-                    Logger.warn("Failed to reset quest cooldowns! Ironic.");
-                    ex2.printStackTrace();
-                }
-            }
-        }
+        StoredValueReader.Outcome<PlayerQuestCooldowns> storedCooldowns = readFromRow(uuid, resultSet,
+                StoredValue.QUEST_COOLDOWNS, CooldownCodec::decode, CooldownCodec::fromLegacy);
+        if (storedCooldowns.failed()) playerQuestCooldowns = PlayerQuestCooldowns.initializePlayer();
+        else if (storedCooldowns.value() != null) playerQuestCooldowns = storedCooldowns.value();
 
         if (resultSet.getObject("UseBookMenus") != null) {
             useBookMenus = resultSet.getBoolean("UseBookMenus");
@@ -868,31 +1079,17 @@ public class PlayerData {
             setDatabaseValue(uuid, "DismissEMStatusScreenMessage", false);
         }
 
-        if (resultSet.getBytes("DungeonBossLockouts") != null) {
-            try {
-                dungeonBossLockout = (DungeonBossLockout) ObjectSerializer.fromString(new String(resultSet.getBytes("DungeonBossLockouts"), StandardCharsets.UTF_8));
-                // Clean up expired lockouts on load
-                dungeonBossLockout.cleanupExpiredLockouts();
-            } catch (Exception exception) {
-                Logger.warn("Failed to get dungeon boss lockouts! This player's lockouts will be reset.");
-                dungeonBossLockout = new DungeonBossLockout();
-            }
-        } else {
-            dungeonBossLockout = new DungeonBossLockout();
-        }
+        DungeonBossLockout storedDungeonLockout = readFromRow(uuid, resultSet, StoredValue.DUNGEON_BOSS_LOCKOUTS,
+                LockoutCodec::decodeDungeonBossLockout, LockoutCodec::fromLegacyDungeonBossLockout).value();
+        dungeonBossLockout = storedDungeonLockout == null ? new DungeonBossLockout() : storedDungeonLockout;
+        // Clean up expired lockouts on load
+        dungeonBossLockout.cleanupExpiredLockouts();
 
-        if (resultSet.getBytes("QuestLockouts") != null) {
-            try {
-                questLockout = (com.magmaguy.elitemobs.quests.QuestLockout) ObjectSerializer.fromString(new String(resultSet.getBytes("QuestLockouts"), StandardCharsets.UTF_8));
-                // Clean up expired lockouts on load
-                questLockout.cleanupExpiredLockouts();
-            } catch (Exception exception) {
-                Logger.warn("Failed to get quest lockouts! This player's lockouts will be reset.");
-                questLockout = new com.magmaguy.elitemobs.quests.QuestLockout();
-            }
-        } else {
-            questLockout = new com.magmaguy.elitemobs.quests.QuestLockout();
-        }
+        com.magmaguy.elitemobs.quests.QuestLockout storedQuestLockout = readFromRow(uuid, resultSet,
+                StoredValue.QUEST_LOCKOUTS, LockoutCodec::decodeQuestLockout, LockoutCodec::fromLegacyQuestLockout).value();
+        questLockout = storedQuestLockout == null ? new com.magmaguy.elitemobs.quests.QuestLockout() : storedQuestLockout;
+        // Clean up expired lockouts on load
+        questLockout.cleanupExpiredLockouts();
 
         // Read skill XP values
         skillXP_ARMOR = resultSet.getLong("SkillXP_ARMOR");
@@ -902,14 +1099,12 @@ public class PlayerData {
         skillXP_CROSSBOWS = resultSet.getLong("SkillXP_CROSSBOWS");
         skillXP_TRIDENTS = resultSet.getLong("SkillXP_TRIDENTS");
         skillXP_HOES = resultSet.getLong("SkillXP_HOES");
-        try {
-            skillXP_MACES = resultSet.getLong("SkillXP_MACES");
-            skillXP_SPEARS = resultSet.getLong("SkillXP_SPEARS");
-        } catch (SQLException e) {
-            // Columns may not exist yet for older databases - will be added on next save
-            skillXP_MACES = 0;
-            skillXP_SPEARS = 0;
-        }
+        // Optional skill columns were introduced at different times. Read each one independently
+        // so one missing column in an older schema cannot erase valid values from the others.
+        skillXP_MACES = readOptionalSkillXp(resultSet, "SkillXP_MACES");
+        skillXP_SPEARS = readOptionalSkillXp(resultSet, "SkillXP_SPEARS");
+        skillXP_STAVES = readOptionalSkillXp(resultSet, "SkillXP_STAVES");
+        skillXP_WANDS = readOptionalSkillXp(resultSet, "SkillXP_WANDS");
 
         // Read skill bonus selections
         String skillSelections = resultSet.getString("SkillBonusSelections");
@@ -919,6 +1114,15 @@ public class PlayerData {
         gamblingDebtCents = resultSet.getLong("GamblingDebtCents");
 
         Logger.info("User " + uuid + " data successfully read!");
+    }
+
+    private static long readOptionalSkillXp(ResultSet resultSet, String columnName) {
+        try {
+            return resultSet.getLong(columnName);
+        } catch (SQLException ignored) {
+            // GenerateDatabase adds missing optional columns during the schema upgrade path.
+            return 0;
+        }
     }
 
     private void writeNewData(UUID uuid, String playerName) throws Exception {
@@ -938,6 +1142,8 @@ public class PlayerData {
         skillXP_HOES = 0;
         skillXP_MACES = 0;
         skillXP_SPEARS = 0;
+        skillXP_STAVES = 0;
+        skillXP_WANDS = 0;
         // Initialize skill bonus selections to empty
         skillBonusSelections = "{}";
         useBookMenus = true;
@@ -950,19 +1156,21 @@ public class PlayerData {
         Logger.info("No player entry detected, generating new entry!");
     }
 
-    private void scheduleBukkitInitialization(UUID uuid) {
+    private void scheduleBukkitInitialization(UUID uuid, Player sessionPlayer) {
         if (!MetadataHandler.PLUGIN.isEnabled()) return;
         Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> {
             Player player = Bukkit.getPlayer(uuid);
-            if (player == null) {
-                playerDataHashMap.remove(uuid, this);
+            if (player != sessionPlayer || playerDataHashMap.get(uuid) != this) {
+                if (playerDataHashMap.remove(uuid, this))
+                    CombatLevelCalculator.invalidateOnlineCombatLevel();
                 return;
             }
             for (Quest quest : new ArrayList<>(quests))
-                if (quest instanceof CustomQuest customQuest)
+                if (quest instanceof CustomQuest customQuest && quest.isAccepted() && !quest.getQuestObjectives().isTurnedIn())
                     customQuest.applyTemporaryPermissions(player);
             if (playerQuestCooldowns != null)
                 playerQuestCooldowns.startCooldowns(uuid);
+            Bukkit.getPluginManager().callEvent(new PlayerDataLoadedEvent(player));
         });
     }
 
@@ -970,10 +1178,15 @@ public class PlayerData {
         @EventHandler(priority = EventPriority.LOWEST)
         public void onPlayerLogin(PlayerJoinEvent event) {
             UUID playerUuid = event.getPlayer().getUniqueId();
+            Player sessionPlayer = event.getPlayer();
+            synchronized (PlayerDataRepository.stateMonitor()) {
+                loadingPlayers.remove(playerUuid);
+                clearPlayerData(playerUuid);
+            }
             new BukkitRunnable() {
                 @Override
                 public void run() {
-                    if (Bukkit.getPlayer(playerUuid) == null) return;
+                    if (Bukkit.getPlayer(playerUuid) != sessionPlayer) return;
                     new PlayerData(playerUuid);
                 }
             }.runTaskLater(MetadataHandler.PLUGIN, 20);
@@ -981,11 +1194,13 @@ public class PlayerData {
 
         @EventHandler
         public void onPlayerLogout(PlayerQuitEvent event) {
+            CombatLevelCalculator.invalidateOnlineCombatLevel();
             UUID playerUuid = event.getPlayer().getUniqueId();
             String playerName = event.getPlayer().getName();
             new BukkitRunnable() {
                 @Override
                 public void run() {
+                    if (Bukkit.getPlayer(playerUuid) != null) return;
                     clearPlayerData(playerUuid);
                     setDisplayName(playerUuid, playerName);
                 }
@@ -993,7 +1208,7 @@ public class PlayerData {
         }
     }
 
-    private record DeferredDatabaseValue(String column, Object value) {
+    private record DeferredDatabaseValue(Map<String, Object> values) {
     }
 
 }

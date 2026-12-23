@@ -1,5 +1,6 @@
 package com.magmaguy.elitemobs.instanced.dungeons;
 
+import com.magmaguy.elitemobs.CrashFix;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.DungeonCompleteEvent;
 import com.magmaguy.elitemobs.api.DungeonStartEvent;
@@ -9,6 +10,7 @@ import com.magmaguy.elitemobs.api.WorldUninstanceEvent;
 import com.magmaguy.elitemobs.api.internal.RemovalReason;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.PartyConfig;
+import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfigFields;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.dungeons.EliteMobsWorld;
@@ -45,16 +47,29 @@ import java.util.*;
 import java.util.function.BooleanSupplier;
 
 public class DungeonInstance extends MatchInstance {
+    @Override
+    protected Location participantExitLocation(Player player) {
+        return previousLocationOrExit(player);
+    }
+
     @Getter
     private static final Set<DungeonInstance> dungeonInstances = new HashSet<>();
+    private static final Map<UUID, DungeonInstance> worldInstances = new HashMap<>();
+    private static final Map<UUID, WorldRetirement> worldRetirements = new HashMap<>();
+
+    public static DungeonInstance forWorld(UUID worldId) { return worldInstances.get(worldId); }
+    public static boolean isWorldRetiring(UUID worldId) { return worldRetirements.containsKey(worldId); }
 
     public static void shutdown() {
         HashSet<DungeonInstance> copy = new HashSet<>(dungeonInstances);
+        copy.addAll(worldInstances.values());
         copy.forEach(DungeonInstance::removeInstance);
-        dungeonInstances.clear();
+        for (WorldRetirement retirement : new ArrayList<>(worldRetirements.values())) retirement.runNow(true);
     }
 
     private final List<DungeonObjective> dungeonObjectives = new ArrayList<>();
+
+    List<DungeonObjective> objectiveSnapshot() { return List.copyOf(dungeonObjectives); }
     private boolean instanceRemovalScheduled = false;
     private boolean removalEventCalled = false;
     @Getter
@@ -73,7 +88,15 @@ public class DungeonInstance extends MatchInstance {
     private String difficultyID = null;
     private BukkitTask initializeEntitiesTask = null;
     private BukkitTask destroyMatchTask = null;
-    private BukkitTask removeInstanceTask = null;
+
+    /** Creates a one-life encounter mob owned and cleaned up by this dungeon. */
+    public InstancedBossEntity createEncounterBoss(CustomBossesConfigFields fields, Location location) {
+        if (instanceRemovalScheduled || instancedBossEntitiesRemoved || world == null
+                || location == null || !world.equals(location.getWorld())) return null;
+        InstancedBossEntity boss = new InstancedBossEntity(fields, location.clone(), this);
+        instancedBossEntities.add(boss);
+        return boss;
+    }
 
     public DungeonInstance(ContentPackagesConfigFields contentPackagesConfigFields,
                            Location lobbyLocation,
@@ -118,19 +141,13 @@ public class DungeonInstance extends MatchInstance {
         try {
             super.lobbyLocation = lobbyLocation;
             this.contentPackagesConfigFields = contentPackagesConfigFields;
-            List<String> rawDungeonObjectives = contentPackagesConfigFields.getRawDungeonObjectives();
-            if (rawDungeonObjectives != null) {
-                for (String rawObjective : rawDungeonObjectives) {
-                    DungeonObjective objective = DungeonObjective.registerObjective(this, rawObjective);
-                    if (objective == null) {
-                        Logger.warn("Could not register dungeon objective '" + rawObjective + "' for "
-                                + contentPackagesConfigFields.getFilename()
-                                + " — entries must be of the form 'filename=<bossfile.yml>' or 'clearpercentage=<value>'.");
-                        continue;
-                    }
-                    this.dungeonObjectives.add(objective);
-                }
-            }
+            this.world = world;
+            super.world = world;
+            DungeonInstance previous = worldInstances.putIfAbsent(world.getUID(), this);
+            if (previous != null && previous != this)
+                throw new IllegalStateException("Dungeon world already has an owner: " + world.getName());
+            for (DungeonObjective.TargetDefinition objective : contentPackagesConfigFields.instanceObjectives())
+                dungeonObjectives.add(new DungeonKillTargetObjective(this, objective));
             this.world = world;
             super.world = world;
             this.instancedWorldName = world.getName();
@@ -172,7 +189,7 @@ public class DungeonInstance extends MatchInstance {
         previousPlayerLocations.clear();
         for (DungeonObjective dungeonObjective : dungeonObjectives)
             if (dungeonObjective != null) dungeonObjective.unregister();
-        instances.remove(this);
+        retireInstance();
         dungeonInstances.remove(this);
     }
 
@@ -183,11 +200,10 @@ public class DungeonInstance extends MatchInstance {
             return;
         }
 
-        if (instancedDungeonsConfigFields.getPermission() != null && !instancedDungeonsConfigFields.getPermission().isEmpty())
-            if (!player.hasPermission(instancedDungeonsConfigFields.getPermission())) {
-                player.sendMessage(DungeonsConfig.getDungeonNoPermissionMessage());
-                return;
-            }
+        if (!com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns.mayEnter(player, instancedDungeonsConfigFields.getPermission())) {
+            player.sendMessage(DungeonsConfig.getDungeonNoPermissionMessage());
+            return;
+        }
 
         List<UUID> entryMemberIds = instancedDungeonsConfigFields.isEnchantmentChallenge()
                 ? List.of(player.getUniqueId())
@@ -219,25 +235,34 @@ public class DungeonInstance extends MatchInstance {
         if (!launchEvent(instancedDungeonsConfigFields, instancedWorldName, player)) return false;
         if (!reservation.isValid()) return false;
 
+        PendingWorldCopy copy = new PendingWorldCopy();
         WorldOperationQueue.queueOperation(
                 player,
-                () -> !reservation.isValid()
-                        || cloneWorldFiles(instancedDungeonsConfigFields, instancedWorldName) != null,
                 () -> {
-                    if (!reservation.isValid()) {
-                        cleanupUnloadedWorldFolder(instancedWorldName);
-                        return;
-                    }
+                    if (!reservation.isValid()) return true;
+                    return copy.copy(() -> cloneWorldFiles(instancedDungeonsConfigFields, instancedWorldName));
+                },
+                () -> {
+                    if (!reservation.isValid() || !copy.transferToInitializer()) return;
                     initializeInstancedWorld(instancedDungeonsConfigFields, instancedWorldName, player,
                             entryMemberIds, difficultyName, reservation);
                 },
                 instancedDungeonsConfigFields.getName(),
-                reservation::release
+                () -> {
+                    try { copy.cancel(); }
+                    finally { reservation.release(); }
+                }
         );
         return true;
     }
 
     protected static boolean launchEvent(ContentPackagesConfigFields instancedDungeonsConfigFields, String instancedWordName, Player player) {
+        try { instancedDungeonsConfigFields.prepareInstanceDefinition(); }
+        catch (IllegalArgumentException failure) {
+            Logger.warn("Cannot launch dungeon: " + failure.getMessage());
+            player.sendMessage(DungeonsConfig.getDungeonCancelledEventMessage());
+            return false;
+        }
         WorldInstanceEvent worldInstanceEvent = new WorldInstanceEvent(
                 instancedDungeonsConfigFields.getWorldName(),
                 instancedWordName,
@@ -251,7 +276,8 @@ public class DungeonInstance extends MatchInstance {
     }
 
     protected static File cloneWorldFiles(ContentPackagesConfigFields instancedDungeonsConfigFields, String instancedWordName) {
-        return WorldInstantiator.cloneWorld(instancedDungeonsConfigFields.getWorldName(), instancedWordName, instancedDungeonsConfigFields.getDungeonConfigFolderName());
+        instancedDungeonsConfigFields.prepareInstanceDefinition();
+        return WorldInstantiator.cloneWorld(instancedDungeonsConfigFields.getWorldName(), instancedWordName, instancedDungeonsConfigFields.getDungeonConfigFolderName(), instancedDungeonsConfigFields.getEnvironment());
     }
 
     protected static DungeonInstance initializeInstancedWorld(ContentPackagesConfigFields instancedDungeonsConfigFields,
@@ -281,14 +307,16 @@ public class DungeonInstance extends MatchInstance {
             cleanupUnloadedWorldFolder(instancedWordName);
             return null;
         }
-        World world = DungeonUtils.loadWorld(instancedWordName, instancedDungeonsConfigFields.getEnvironment(), instancedDungeonsConfigFields);
-        if (world == null) {
-            player.sendMessage(DungeonsConfig.getDungeonWorldLoadFailedMessage());
-            cleanupUnloadedWorldFolder(instancedWordName);
-            return null;
-        }
-
+        World world = null;
         try {
+            instancedDungeonsConfigFields.prepareInstanceDefinition();
+            world = DungeonUtils.loadWorld(instancedWordName, instancedDungeonsConfigFields.getEnvironment(), instancedDungeonsConfigFields);
+            if (world == null) {
+                player.sendMessage(DungeonsConfig.getDungeonWorldLoadFailedMessage());
+                cleanupUnloadedWorldFolder(instancedWordName);
+                return null;
+            }
+
             List<Player> entryPlayers = resolveDungeonEntryRoster(
                     player, entryMemberIds, instancedDungeonsConfigFields, null);
             if (entryPlayers.isEmpty() || (reservation != null && !reservation.isValid())) {
@@ -301,8 +329,7 @@ public class DungeonInstance extends MatchInstance {
                 new CustomMusic(instancedDungeonsConfigFields.getSong(), instancedDungeonsConfigFields, world);
 
             //Location where players are teleported to start completing the dungeon
-            Location startLocation = ConfigurationLocation.serialize(instancedDungeonsConfigFields.getStartLocationString());
-            startLocation.setWorld(world);
+            Location startLocation = instancedDungeonsConfigFields.instanceStartLocation(world);
             //Lobby location is optional, if null it should be the same as the start location
             Location lobbyLocation = ConfigurationLocation.serialize(instancedDungeonsConfigFields.getTeleportLocationString());
             if (lobbyLocation != null) lobbyLocation.setWorld(world);
@@ -319,7 +346,9 @@ public class DungeonInstance extends MatchInstance {
                         world, entryPlayers.get(0), difficultyName);
         } catch (Exception exception) {
             Logger.warn("Failed to initialize instanced dungeon world " + instancedWordName + ": " + exception.getMessage());
-            cleanupLoadedWorld(world);
+            World loaded = world != null ? world : Bukkit.getWorld(instancedWordName);
+            if (loaded == null) cleanupUnloadedWorldFolder(instancedWordName);
+            else cleanupLoadedWorld(loaded);
             throw new RuntimeException(exception);
         }
     }
@@ -447,8 +476,7 @@ public class DungeonInstance extends MatchInstance {
                         .replace("$player", member.getName()));
                 return List.of();
             }
-            String permission = configFields.getPermission();
-            if (permission != null && !permission.isEmpty() && !member.hasPermission(permission)) {
+            if (!com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns.mayEnter(member, configFields.getPermission())) {
                 PartyManager.sendConfiguredMessage(initiator, PartyConfig.getDungeonPartyNoPermissionMessage()
                         .replace("$player", member.getName()));
                 return List.of();
@@ -534,7 +562,7 @@ public class DungeonInstance extends MatchInstance {
             participants.forEach(player -> player.sendMessage(DungeonsConfig.getInstancedDungeonClosingInstanceMessage()));
             HashSet<Player> participants = new HashSet<>(this.participants);
             participants.forEach(this::removeAnyKind);
-            instances.remove(this);
+            retireInstance();
         }
 
         DungeonInstance dungeonInstance = this;
@@ -546,11 +574,10 @@ public class DungeonInstance extends MatchInstance {
         }
 
         world.getEntities().forEach(entity -> EntityTracker.unregister(entity, RemovalReason.WORLD_UNLOAD));
-        if (immediateRemoval) {
-            new RemoveInstanceTask(dungeonInstance, true).run();
-        } else {
-            removeInstanceTask = new RemoveInstanceTask(dungeonInstance, false).runTaskLater(MetadataHandler.PLUGIN, 20 * 30L);
-        }
+        WorldRetirement retirement = worldRetirements.computeIfAbsent(world.getUID(),
+                ignored -> new WorldRetirement(world, dungeonInstance));
+        if (immediateRemoval) retirement.runNow(true);
+        else retirement.schedule(20L * 30L);
     }
 
     private void cancelInitializeEntitiesTask() {
@@ -566,9 +593,8 @@ public class DungeonInstance extends MatchInstance {
     }
 
     private void cancelRemoveInstanceTask() {
-        if (removeInstanceTask == null) return;
-        removeInstanceTask.cancel();
-        removeInstanceTask = null;
+        WorldRetirement retirement = world == null ? null : worldRetirements.get(world.getUID());
+        if (retirement != null) retirement.cancelPending();
     }
 
     private void removeInstancedBossEntities(RemovalReason removalReason) {
@@ -584,29 +610,51 @@ public class DungeonInstance extends MatchInstance {
         return instanceRemovalScheduled;
     }
 
+    /**
+     * A dungeon instance is also dead once its world removal is scheduled or its
+     * world reference is gone; both can precede the registry evictions the base
+     * check keys on, and the browser holds these objects for the whole 30–90
+     * second deletion window.
+     */
+    @Override
+    public boolean isDefunct() {
+        return super.isDefunct() || instanceRemovalScheduled || world == null;
+    }
+
     protected static void cleanupUnloadedWorldFolder(String instancedWorldName) {
+        if (Bukkit.getWorld(instancedWorldName) != null) {
+            Logger.warn("Cannot clean up instanced dungeon world folder " + instancedWorldName + " while the world is loaded.");
+            return;
+        }
         WorldFolderResolver.deleteAllLayouts(instancedWorldName);
         Logger.info("Cleaned up unloaded instanced dungeon world folder " + instancedWorldName);
     }
 
     protected static void cleanupLoadedWorld(World world) {
         if (world == null) return;
-        UUID worldUUID = world.getUID();
-        CustomMusic.removeDungeonMusic(worldUUID);
-        TreasureChest.removeInstancedTreasureChests(world);
-        PersistentObjectHandler.removeForWorld(worldUUID);
-        EliteMobsWorld.destroy(worldUUID);
-        if (!TemporaryWorldManager.tryPermanentlyDeleteWorld(world))
-            Logger.warn("Failed to clean up cancelled instanced dungeon world " + world.getName());
+        WorldRetirement retirement = worldRetirements.computeIfAbsent(world.getUID(),
+                ignored -> new WorldRetirement(world, worldInstances.get(world.getUID())));
+        retirement.runNow(MetadataHandler.shutdownRequested);
     }
 
-    private void cleanupWorldScopedState(World worldToDelete) {
-        if (worldToDelete == null) return;
+    private static void cleanupWorldScopedState(World worldToDelete) {
+        com.magmaguy.elitemobs.wormhole.Wormhole.removeInstancedWormholes(worldToDelete);
+        com.magmaguy.elitemobs.explosionregen.Explosion.discardForWorld(worldToDelete.getUID());
         UUID worldUUID = worldToDelete.getUID();
+        CrashFix.forgetInstance(worldUUID);
         EliteMobsWorld.destroy(worldUUID);
+        com.magmaguy.magmacore.instance.InstanceProtector.removeProtectedWorld(worldToDelete);
         CustomMusic.removeDungeonMusic(worldUUID);
         TreasureChest.removeInstancedTreasureChests(worldToDelete);
         PersistentObjectHandler.removeForWorld(worldUUID);
+    }
+
+    public String getResolvedDifficultyID() {
+        return contentPackagesConfigFields.getDifficultyResolver().resolveSelected(difficultyID);
+    }
+
+    public boolean matchesDifficulty(List<String> filter, String source) {
+        return contentPackagesConfigFields.getDifficultyResolver().matches(filter, difficultyID, source);
     }
 
     private void setDifficulty(String difficultyName) {
@@ -621,7 +669,7 @@ public class DungeonInstance extends MatchInstance {
                 break;
             }
         if (difficulty == null) {
-            Logger.warn("Failed to set difficulty " + difficulty + " for instanced dungeon " + contentPackagesConfigFields.getFilename());
+            Logger.warn("Failed to set difficulty " + difficultyName + " for instanced dungeon " + contentPackagesConfigFields.getFilename());
             return;
         }
 
@@ -718,6 +766,12 @@ public class DungeonInstance extends MatchInstance {
         return location.getWorld().equals(startLocation.getWorld());
     }
 
+    /** A dungeon owns its whole world, so nobody but its participants teleports in, in any phase. */
+    @Override
+    protected boolean guardsEntryDuring(com.magmaguy.magmacore.match.MatchPhase phase) {
+        return phase != com.magmaguy.magmacore.match.MatchPhase.DESTROYED;
+    }
+
     private class InitializeEntitiesTask extends BukkitRunnable {
         private final DungeonInstance dungeonInstance;
         private final ContentPackagesConfigFields contentPackagesConfigFields;
@@ -737,6 +791,7 @@ public class DungeonInstance extends MatchInstance {
             instancedBossEntities = InstancedBossEntity.initializeInstancedBosses(contentPackagesConfigFields.getWorldName(), world, players.size(), dungeonInstance);
             NPCEntity.initializeInstancedNPCs(contentPackagesConfigFields.getWorldName(), world, players.size(), dungeonInstance);
             TreasureChest.initializeInstancedTreasureChests(contentPackagesConfigFields.getWorldName(), world);
+            com.magmaguy.elitemobs.wormhole.Wormhole.initializeInstancedWormholes(contentPackagesConfigFields.getWorldName(), world);
         }
     }
 
@@ -748,129 +803,131 @@ public class DungeonInstance extends MatchInstance {
         }
     }
 
-    private class RemoveInstanceTask extends BukkitRunnable {
-        private static final int MAX_DELETE_ATTEMPTS = 12;
-        private static final long DELETE_RETRY_DELAY_TICKS = 20L * 5L;
+    /** The same retirement owner handles both complete instances and failed construction. */
+    private static final class WorldRetirement implements Runnable {
+        private final World world;
+        private final DungeonInstance owner;
+        private BukkitTask pending;
+        private int attempts;
+        private boolean immediate;
+        private boolean running;
 
-        private final DungeonInstance dungeonInstance;
-        private final int attempt;
-        private final boolean immediateRemoval;
-
-        private RemoveInstanceTask(DungeonInstance dungeonInstance, boolean immediateRemoval) {
-            this(dungeonInstance, 1, immediateRemoval);
+        private WorldRetirement(World world, DungeonInstance owner) {
+            this.world = world;
+            this.owner = owner;
         }
 
-        private RemoveInstanceTask(DungeonInstance dungeonInstance, int attempt, boolean immediateRemoval) {
-            this.dungeonInstance = dungeonInstance;
-            this.attempt = attempt;
-            this.immediateRemoval = immediateRemoval;
+        private void cancelPending() {
+            if (pending != null) { pending.cancel(); pending = null; }
+        }
+
+        private void schedule(long delay) {
+            if (pending == null)
+                pending = Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, this, delay);
+        }
+
+        private void runNow(boolean immediate) {
+            cancelPending();
+            this.immediate |= immediate;
+            run();
         }
 
         @Override
         public void run() {
-            // Check if world was already removed
-            if (world == null) {
-                Logger.warn("RemoveInstanceTask: World already null, skipping deletion");
-                cleanupInstanceReferences();
-                return;
-            }
-
-            World worldToDelete = world;
-            String worldName = worldToDelete.getName();
-
-            // Log diagnostic info before attempting deletion
-            int entityCount = worldToDelete.getEntities().size();
-            int playerCount = worldToDelete.getPlayers().size();
-            int loadedChunks = worldToDelete.getLoadedChunks().length;
-
-            if (playerCount > 0) {
-                Logger.warn("Delaying deletion of world " + worldName + " because " + playerCount + " players are still in it.");
-                evacuatePlayers(worldToDelete);
-                callRemovalEvent();
-                cleanupWorldScopedState(worldToDelete);
-                if (!immediateRemoval) {
-                    retryDeletion(worldName);
-                    return;
-                }
-            }
-
-            callRemovalEvent();
-            cleanupWorldScopedState(worldToDelete);
-
+            pending = null;
+            if (running || worldRetirements.get(world.getUID()) != this) return;
+            running = true;
+            attempts++;
             try {
-                Logger.info("Deleting instanced dungeon world " + worldName + " with " + entityCount + " entities and " + loadedChunks + " loaded chunks.");
-                boolean deleted = immediateRemoval
-                        ? TemporaryWorldManager.trySyncPermanentlyDeleteWorld(worldToDelete)
-                        : TemporaryWorldManager.tryPermanentlyDeleteWorld(worldToDelete);
-                if (!deleted) {
-                    retryDeletion(worldName);
-                    return;
+                if (Bukkit.getWorld(world.getUID()) != null) {
+                    evacuatePlayers();
+                    if (!world.getPlayers().isEmpty()) { retry(); return; }
+                    var protection = com.magmaguy.magmacore.instance.InstanceProtector.getRules(world);
+                    boolean unloaded = immediate
+                            ? TemporaryWorldManager.trySyncPermanentlyDeleteWorld(world)
+                            : TemporaryWorldManager.tryPermanentlyDeleteWorld(world);
+                    if (!unloaded) {
+                        if (protection != null)
+                            com.magmaguy.magmacore.instance.InstanceProtector.addProtectedWorld(world, protection);
+                        PersistentObjectHandler.loadWorld(world);
+                        retry();
+                        return;
+                    }
                 }
-                new EventCaller(new WorldUninstanceEvent(contentPackagesConfigFields, worldName));
-                cleanupInstanceReferences();
-            } catch (Exception e) {
-                Logger.warn("Exception while deleting world " + worldName + ": " + e.getMessage());
-                e.printStackTrace();
-                retryDeletion(worldName);
-            }
-        }
-
-        private void callRemovalEvent() {
-            if (removalEventCalled) return;
-            new EventCaller(new InstancedDungeonRemoveEvent(dungeonInstance));
-            removalEventCalled = true;
-        }
-
-        private void evacuatePlayers(World worldToDelete) {
-            Location fallbackLocation = getFallbackLocation(worldToDelete);
-            for (Player player : new HashSet<>(worldToDelete.getPlayers())) {
-                Logger.warn(" - Player still in world: " + player.getName());
-                Location destination = getSafeExitLocation(player, worldToDelete, fallbackLocation);
-                if (destination == null) {
-                    Logger.warn("Could not find a safe destination for " + player.getName() + " while deleting " + worldToDelete.getName() + ".");
-                    continue;
-                }
-                player.setSpectatorTarget(null);
-                MatchInstance.MatchInstanceEvents.teleportBypass = true;
-                player.teleport(destination);
-            }
-        }
-
-        private Location getFallbackLocation(World worldToDelete) {
-            for (World fallbackWorld : Bukkit.getWorlds())
-                if (!fallbackWorld.equals(worldToDelete))
-                    return fallbackWorld.getSpawnLocation();
-            return null;
-        }
-
-        private Location getSafeExitLocation(Player player, World worldToDelete, Location fallbackLocation) {
-            Location previousLocation = previousPlayerLocations.get(player);
-            if (isSafeExitLocation(previousLocation, worldToDelete)) return previousLocation;
-            if (isSafeExitLocation(exitLocation, worldToDelete)) return exitLocation;
-            return fallbackLocation;
-        }
-
-        private boolean isSafeExitLocation(Location location, World worldToDelete) {
-            if (location == null || location.getWorld() == null) return false;
-            if (location.getWorld().equals(worldToDelete)) return false;
-            return Bukkit.getWorld(location.getWorld().getUID()) != null;
-        }
-
-        private void retryDeletion(String worldName) {
-            if (attempt >= MAX_DELETE_ATTEMPTS) {
-                Logger.warn("Could not safely delete instanced dungeon world " + worldName + " after " + attempt + " attempts. Leaving it loaded to avoid save errors.");
-                callRemovalEvent();
+                // The protection/index remains authoritative until native unload actually succeeds.
                 cleanupWorldScopedState(world);
-                cleanupInstanceReferences();
+                if (owner != null) {
+                    if (!owner.removalEventCalled) {
+                        owner.removalEventCalled = true;
+                        new EventCaller(new InstancedDungeonRemoveEvent(owner));
+                    }
+                    if (owner.contentPackagesConfigFields != null)
+                        new EventCaller(new WorldUninstanceEvent(owner.contentPackagesConfigFields, world.getName()));
+                    owner.cleanupInstanceReferences();
+                }
+                worldRetirements.remove(world.getUID(), this);
+            } catch (RuntimeException failure) {
+                Logger.warn("Could not retire dungeon world " + world.getName() + ": " + failure.getMessage());
+                retry();
+            } finally {
+                running = false;
+            }
+        }
+
+        private void retry() {
+            if (immediate || MetadataHandler.shutdownRequested || !MetadataHandler.PLUGIN.isEnabled()) {
+                Logger.warn("Dungeon world " + world.getName()
+                        + " could not be unloaded during shutdown. Its ownership was retained; no files were deleted.");
                 return;
             }
-            if (immediateRemoval || MetadataHandler.shutdownRequested) {
-                Logger.warn("Skipping retry scheduling for " + worldName + " because EliteMobs is shutting down.");
-                cleanupWorldScopedState(world);
-                cleanupInstanceReferences();
-                return;
+            if (attempts == 1 || attempts == 12)
+                Logger.warn("Dungeon world " + world.getName()
+                        + " is still loaded. Protection and cleanup ownership were retained; cleanup will retry.");
+            schedule(attempts < 12 ? 20L * 5L : 20L * 60L);
+        }
+
+        private void evacuatePlayers() {
+            Location fallback = null;
+            for (World other : Bukkit.getWorlds())
+                if (!other.equals(world) && !isWorldRetiring(other.getUID())) {
+                    fallback = other.getSpawnLocation();
+                    break;
+                }
+            for (Player player : new ArrayList<>(world.getPlayers())) {
+                Location destination = owner == null ? null : owner.previousPlayerLocations.get(player);
+                if (!safeExit(destination)) destination = owner == null ? null : owner.exitLocation;
+                if (!safeExit(destination)) destination = fallback;
+                if (destination == null) continue;
+                try {
+                    if (player.getGameMode() == org.bukkit.GameMode.SPECTATOR) player.setSpectatorTarget(null);
+                    if (owner != null && com.magmaguy.elitemobs.instanced.InstancePlayerMovement.teleportForMatch(player, destination, owner, false))
+                        continue;
+                    // The match refused or no longer owns the world. The server will not move a player who carries
+                    // a passenger to another world, so riders come off before the plain teleports.
+                    boolean riders = !player.getPassengers().isEmpty() || player.isInsideVehicle();
+                    player.eject();
+                    player.leaveVehicle();
+                    if (player.teleport(destination)) continue;
+                    boolean rescued = fallback != null && !fallback.equals(destination) && player.teleport(fallback);
+                    // Same cadence as the "still loaded" warning: the retirement retries every few seconds.
+                    if (attempts == 1 || attempts == 12)
+                        Logger.warn("Could not move " + player.getName() + " out of retiring dungeon world " + world.getName()
+                                + " to " + destination.getWorld().getName() + " " + destination.getBlockX() + "," + destination.getBlockY() + "," + destination.getBlockZ()
+                                + ": " + (player.isDead() ? "the player is dead"
+                                : riders ? "the teleport was refused even after removing what rode the player or what the player rode"
+                                : "the server or another plugin's teleport listener refused or cancelled the teleport")
+                                + (rescued ? ". The player was moved to the spawn of " + fallback.getWorld().getName() + " instead."
+                                : ". The player is still in the world; the next attempt follows with the world's cleanup."));
+                } catch (RuntimeException failure) {
+                    Logger.warn("Could not evacuate " + player.getName() + " from " + world.getName() + ": " + failure.getMessage());
+                }
             }
-            removeInstanceTask = new RemoveInstanceTask(dungeonInstance, attempt + 1, false).runTaskLater(MetadataHandler.PLUGIN, DELETE_RETRY_DELAY_TICKS);
+        }
+
+        private boolean safeExit(Location location) {
+            return location != null && location.getWorld() != null && !world.equals(location.getWorld())
+                    && Bukkit.getWorld(location.getWorld().getUID()) != null
+                    && !isWorldRetiring(location.getWorld().getUID());
         }
     }
 
@@ -880,8 +937,9 @@ public class DungeonInstance extends MatchInstance {
         cancelInitializeEntitiesTask();
         cancelDestroyMatchTask();
         cancelRemoveInstanceTask();
-        instances.remove(this);
+        retireInstance();
         dungeonInstances.remove(this);
+        if (world != null) worldInstances.remove(world.getUID(), this);
         players.clear();
         spectators.clear();
         participants.clear();

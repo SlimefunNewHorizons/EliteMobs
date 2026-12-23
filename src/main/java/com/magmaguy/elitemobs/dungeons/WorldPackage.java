@@ -1,5 +1,6 @@
 package com.magmaguy.elitemobs.dungeons;
 
+import com.magmaguy.elitemobs.api.DungeonInstallEvent;
 import com.magmaguy.elitemobs.api.DungeonUninstallEvent;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
@@ -25,32 +26,37 @@ public class WorldPackage extends EMPackage {
 
     @Override
     public void doInstall(Player player) {
-        DungeonUtils.loadWorld(this);
+        world = DungeonUtils.loadWorld(this);
+        if (world == null) {
+            notify(player, DungeonsConfig.getDungeonWorldLoadFailedMessage());
+            return;
+        }
+        new EventCaller(new DungeonInstallEvent(contentPackagesConfigFields));
         contentPackagesConfigFields.installWorld();
-        player.teleport(contentPackagesConfigFields.getTeleportLocation());
-        world = contentPackagesConfigFields.getTeleportLocation().getWorld();
+        if (player != null) player.teleport(contentPackagesConfigFields.getTeleportLocation());
         if (contentPackagesConfigFields.getSong() != null)
             new CustomMusic(contentPackagesConfigFields.getSong(), contentPackagesConfigFields, world);
         for (Wormhole wormhole : Wormhole.getWormholes())
             wormhole.onDungeonInstall(contentPackagesConfigFields.getFilename());
-        player.sendMessage(DungeonsConfig.getContentInstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
+        notify(player, DungeonsConfig.getContentInstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
     }
 
     @Override
     public void doUninstall(Player player) {
         DungeonUninstallEvent event = new DungeonUninstallEvent(contentPackagesConfigFields);
         new EventCaller(event);
+        if (event.isCancelled()) return;
         isInstalled = false;
         if (!DungeonUtils.unloadWorld(this)) {
             isInstalled = true;
-            player.sendMessage(DungeonsConfig.getContentUninstallFailedMessage().replace("$name", contentPackagesConfigFields.getName()));
+            notify(player, DungeonsConfig.getContentUninstallFailedMessage().replace("$name", contentPackagesConfigFields.getName()));
             return;
         }
         for (Wormhole wormhole : Wormhole.getWormholes())
             wormhole.onDungeonUninstall(contentPackagesConfigFields.getFilename());
         contentPackagesConfigFields.uninstallWorld();
         world = null;
-        player.sendMessage(DungeonsConfig.getContentUninstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
+        notify(player, DungeonsConfig.getContentUninstalledMessage().replace("$name", contentPackagesConfigFields.getName()));
     }
 
     @Override
@@ -75,14 +81,12 @@ public class WorldPackage extends EMPackage {
             return;
         }
 
-        //Since the world isn't loaded, check if it should be
-        this.isInstalled = contentPackagesConfigFields.isEnabled();
-
         //Check if the world's been downloaded (either legacy or Paper-26.1+ modern layout)
         isDownloaded = WorldFolderResolver.folderExists(contentPackagesConfigFields.getWorldName());
 
-        if (isDownloaded && isInstalled) {
+        if (isDownloaded && contentPackagesConfigFields.isEnabled()) {
             world = DungeonUtils.loadWorld(this);
+            if (world == null) return;
             if (contentPackagesConfigFields.getSong() != null)
                 new CustomMusic(contentPackagesConfigFields.getSong(), contentPackagesConfigFields, world);
             contentPackagesConfigFields.initializeWorld();

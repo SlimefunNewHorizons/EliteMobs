@@ -1,25 +1,124 @@
-# EliteMobs dentro de DrakesCraft.
+# DrakesCraft integration for EliteMobs (Season 2 / MC 26.2).
 #
-# El servidor ya tiene economia (Dragmas y Vault), misiones (Quests), tienda (Odysseia y Tebex)
-# y progresion de rangos (LuckPerms). De EliteMobs solo interesa su motor de mobs: la IA, los
-# poderes y las plantillas. Con esto en true se apagan sus sistemas propios para que no compitan
-# con los que ya existen.
+# DrakesCraft already provides its own economy (Dragmas + Vault), quests (Quests),
+# shops (UltimateShop + Odysseia + Tebex), and rank progression (LuckPerms).
+# With solo-motor-de-mobs: true, competing EliteMobs economy/quest/gambling modules
+# stay disabled while keeping the mob AI, custom bosses, powers, arenas, and dungeons.
 solo-motor-de-mobs: true
+habilitar-arenas-y-dungeons: true
 
-# El puente permanece apagado hasta validar plantillas en un servidor de pruebas.
-enabled: false
+# Enables the Bukkit ServicesManager bridge (DrakesEliteMobsBridge) for Drakes plugins.
+enabled: true
 suppress-elite-loot-for-owned-bosses: true
 
-# Solo estos plugins pueden reclamar o crear entidades mediante el puente.
+# Only these plugins may spawn or claim bridge-owned encounters.
 trusted-owners:
   - DrakesBosses
   - MultiverseCreatures
   - DiosesDrakes
+  - Odysseia
 
-# Los mundos deben coincidir por prefijo. Nunca se habilita el Survival por defecto.
+# World prefixes allowed for bridge-owned boss spawns.
 allowed-world-prefixes:
+  - world
   - boss_arena
   - drakes_bosses
+  - em_
 
-# Una lista vacia deniega todas las plantillas.
-allowed-templates: []
+# Allowed template IDs for bridge spawns (supports trailing '*' prefix wildcards).
+allowed-templates:
+  - drakes_*
+
+# Modality isolation & player zone opt-in:
+# - locked-blocked-world-prefixes: strictly blocked (Clasico remains 100% vanilla, Lobby/Gambling clean).
+# - allowed-world-prefixes: enabled by default (owners can still toggle their own claim/region off).
+# - opt-in-world-prefixes: disabled by default, island/town/claim owners may opt-in via /drakeselite or /em menu.
+modality-filter:
+  enabled: true
+  disable-item-powers-in-blocked-worlds: true
+  bypass-permission: elitemobs.drakes.bypass
+  allowed-world-prefixes:
+    - world
+    - boss_arena
+    - drakes_bosses
+    - em_
+  opt-in-world-prefixes:
+    - bskyblock
+    - aoneblock
+    - oneblock
+    - onechunk
+    - towny
+  locked-blocked-world-prefixes:
+    - clasico
+    - spawnwarps
+    - lobby
+    - apuestas
+    - casino
+    - mvgam
+    - feria
+    - salondejuegos
+
+# Bundled DrakesCraft custom bosses pack (installed into plugins/EliteMobs/custombosses/ if missing).
+drakes-boss-pack:
+  auto-install: true
+
+# Default PvE, arena, and boss balance tuning for DrakesCraft.
+pve-defaults:
+  natural-spawns-in-survival: true
+  arena-enabled: true
+  dungeons-enabled: true
+  max-mob-level-soft-cap: 50
+  prevent-elite-griefing: true
+
+# Balanced Slimefun bonus loot on EliteMobs deaths (never in Clasico, Towny, Lobby, or Gambling).
+slimefun-loot:
+  enabled: true
+  natural-elite-chance: 0.08
+  boss-chance: 0.35
+  max-drops-per-kill: 1
+  # Worlds where Slimefun bonus loot is never allowed (even if opt-in is active).
+  excluded-world-prefixes:
+    - clasico
+    - towny
+    - spawnwarps
+    - lobby
+    - apuestas
+    - casino
+    - mvgam
+    - feria
+    - salondejuegos
+  # Hard safety blacklist: any item ID containing one of these tokens is rejected.
+  blocked-patterns:
+    - VENTUS
+    - INFINITY
+    - QUANTUM
+    - SOLAR_GENERATOR_4
+    - ENERGIZED_CAPACITOR
+    - REINFORCED_ALLOY
+    - VOID_BIT
+    - NETHER_STAR
+  # Safe mid-tier pool: dusts, mid alloys/ingots, basic components, and occasional basic machines.
+  items:
+    - IRON_DUST
+    - COPPER_DUST
+    - GOLD_DUST
+    - TIN_DUST
+    - ZINC_DUST
+    - ALUMINUM_DUST
+    - LEAD_DUST
+    - SILVER_DUST
+    - MAGNESIUM_DUST
+    - COPPER_INGOT
+    - TIN_INGOT
+    - SILVER_INGOT
+    - BRONZE_INGOT
+    - BRASS_INGOT
+    - DURALUMIN_INGOT
+    - STEEL_INGOT
+    - SOLDER_INGOT
+    - COPPER_WIRE
+    - HEATING_COIL
+    - ELECTRIC_MOTOR
+    - BASIC_CIRCUIT_BOARD
+    - ELECTRIC_FURNACE
+    - ELECTRIC_ORE_GRINDER

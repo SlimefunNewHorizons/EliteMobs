@@ -1,5 +1,7 @@
 package com.magmaguy.elitemobs.menus;
 
+import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.elitemobs.advancedcombat.weapons.AdvancedMagicWeaponItems;
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.config.menus.premade.SkillBonusMenuConfig;
@@ -61,9 +63,29 @@ public class SkillBonusMenu {
         inventory.setItem(SkillBonusMenuConfig.getArmorSlot(), SkillBonusMenuConfig.getArmorItem());
         inventory.setItem(SkillBonusMenuConfig.getMacesSlot(), SkillBonusMenuConfig.getMacesItem());
         inventory.setItem(SkillBonusMenuConfig.getSpearsSlot(), SkillBonusMenuConfig.getSpearsItem());
+        inventory.setItem(SkillBonusMenuConfig.getStavesSlot(), magicWeaponIcon(SkillBonusMenuConfig.getStavesItem(),
+                SkillBonusMenuConfig.getDefaultStavesMaterial(), AdvancedMagicWeaponItems.STAFF_FMM_ITEM_ID));
+        inventory.setItem(SkillBonusMenuConfig.getWandsSlot(), magicWeaponIcon(SkillBonusMenuConfig.getWandsItem(),
+                SkillBonusMenuConfig.getDefaultWandsMaterial(), AdvancedMagicWeaponItems.WAND_FMM_ITEM_ID));
 
         player.openInventory(inventory);
         SkillBonusMenuEvents.weaponSelectMenus.add(inventory);
+    }
+
+    /**
+     * Shows FMM's bundled staff or wand model on the default menu entry when FMM is installed. A
+     * configured replacement item, or a server without the model, keeps the configured icon.
+     */
+    private static ItemStack magicWeaponIcon(ItemStack icon, Material defaultMaterial, String fmmModel) {
+        if (icon == null || icon.getType() != defaultMaterial
+                || !Bukkit.getPluginManager().isPluginEnabled("FreeMinecraftModels")) return icon;
+        ItemStack weapon = icon.clone();
+        try {
+            if (com.magmaguy.freeminecraftmodels.api.ModelItemAPI.applyDisplayModel(weapon, fmmModel)) return weapon;
+        } catch (LinkageError incompatibleFmm) {
+            // An older FMM without the display model API keeps the configured icon.
+        }
+        return icon;
     }
 
     /**
@@ -93,7 +115,7 @@ public class SkillBonusMenu {
         skills.sort(Comparator.comparingInt(SkillBonusConfigFields::getUnlockTier));
 
         // Create menu data with slot mapping
-        SkillMenuData menuData = new SkillMenuData(skillType, player.getUniqueId());
+        SkillMenuData menuData = new SkillMenuData(skillType);
 
         // Group skills by tier
         Map<Integer, List<SkillBonusConfigFields>> tierMap = new LinkedHashMap<>();
@@ -227,6 +249,8 @@ public class SkillBonusMenu {
         private static final Map<Inventory, SkillMenuData> skillSelectMenus = new HashMap<>();
 
         public static void shutdown() {
+            EliteMenu.closeViewers(weaponSelectMenus);
+            EliteMenu.closeViewers(skillSelectMenus.keySet());
             weaponSelectMenus.clear();
             skillSelectMenus.clear();
         }
@@ -266,10 +290,25 @@ public class SkillBonusMenu {
             else if (slot == SkillBonusMenuConfig.getArmorSlot()) selectedType = SkillType.ARMOR;
             else if (slot == SkillBonusMenuConfig.getMacesSlot()) selectedType = SkillType.MACES;
             else if (slot == SkillBonusMenuConfig.getSpearsSlot()) selectedType = SkillType.SPEARS;
+            else if (slot == SkillBonusMenuConfig.getStavesSlot()) selectedType = SkillType.STAVES;
+            else if (slot == SkillBonusMenuConfig.getWandsSlot()) selectedType = SkillType.WANDS;
 
             if (selectedType != null) {
-                openSkillSelectMenu(player, selectedType);
+                SkillType skillType = selectedType;
+                openNextTick(player, event, () -> openSkillSelectMenu(player, skillType));
             }
+        }
+
+        /**
+         * Bukkit forbids opening an inventory inside its click event, so the next menu opens one tick later and
+         * only while the player still looks at the menu they clicked.
+         */
+        private static void openNextTick(Player player, InventoryClickEvent event, Runnable openMenu) {
+            Inventory clickedMenu = event.getView().getTopInventory();
+            Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> {
+                if (!player.isOnline() || player.getOpenInventory().getTopInventory() != clickedMenu) return;
+                openMenu.run();
+            });
         }
 
         private void handleSkillSelectClick(Player player, InventoryClickEvent event) {
@@ -280,7 +319,7 @@ public class SkillBonusMenu {
 
             // Handle back button
             if (slot == SkillBonusMenuConfig.getBackSlot()) {
-                openWeaponSelectMenu(player);
+                openNextTick(player, event, () -> openWeaponSelectMenu(player));
                 return;
             }
 
@@ -336,7 +375,7 @@ public class SkillBonusMenu {
             }
 
             // Refresh menu
-            openSkillSelectMenu(player, skillType);
+            openNextTick(player, event, () -> openSkillSelectMenu(player, skillType));
         }
 
         @EventHandler
@@ -354,13 +393,10 @@ public class SkillBonusMenu {
         @Getter
         private final SkillType skillType;
         @Getter
-        private final UUID playerUUID;
-        @Getter
         private final Map<Integer, SkillBonusConfigFields> slotToSkill = new HashMap<>();
 
-        public SkillMenuData(SkillType skillType, UUID playerUUID) {
+        public SkillMenuData(SkillType skillType) {
             this.skillType = skillType;
-            this.playerUUID = playerUUID;
         }
     }
 }

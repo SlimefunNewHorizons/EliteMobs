@@ -54,7 +54,7 @@ public class ZombieBloatLuaConfig extends InlineLuaPowerConfig {
                 end
 
                 local function bloat_effect(context, event_zombie)
-                  local giant = context.world.spawn_entity_at_location("GIANT", event_zombie:get_location())
+                  local giant = context.world.spawn_entity_at_location("GIANT", event_zombie:get_location(), { duration = 10 })
                   if giant ~= nil then
                     giant:set_ai_enabled(false)
                   end
@@ -88,7 +88,7 @@ public class ZombieBloatLuaConfig extends InlineLuaPowerConfig {
                   living_entity_effect(context, nearby_valid_living_entities)
 
                   context.scheduler:run_after(10, function(context)
-                    if giant ~= nil and giant:is_valid() then
+                    if giant ~= nil and giant:is_alive() then
                       giant:remove()
                     end
                     if event_zombie:is_alive() then

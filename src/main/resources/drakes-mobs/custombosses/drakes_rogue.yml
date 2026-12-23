@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: VINDICATOR
+name: "$bossLevel &c&lAsesino Renegado"
+level: dynamic
+healthMultiplier: 2.8
+damageMultiplier: 1.55
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- movement_speed.yml
+- attack_blinding.lua
+- invisibility.yml

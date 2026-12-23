@@ -1,6 +1,7 @@
 package com.magmaguy.elitemobs.config.customquests;
 
 import com.magmaguy.elitemobs.config.CustomConfigFields;
+import com.magmaguy.elitemobs.config.ClassLootSettingsConfig.Rank;
 import com.magmaguy.elitemobs.config.translations.TranslationsConfig;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
@@ -27,7 +28,16 @@ public class CustomQuestsConfigFields extends CustomConfigFields {
     private int questLevel = 0;
     @Getter
     @Setter
-    private List<String> customRewardsList = new ArrayList<>();
+    private List<?> customRewardsList = new ArrayList<>();
+    @Getter
+    @Setter
+    private int rewardChoices;
+    @Getter
+    private double rewardChoiceChance = 1;
+    @Getter
+    private Rank classLootRank = Rank.TRASH;
+    @Getter
+    private String classLootDifficulty = "AUTO";
     @Getter
     @Setter
     //Required permission to accept quest
@@ -71,7 +81,7 @@ public class CustomQuestsConfigFields extends CustomConfigFields {
     public CustomQuestsConfigFields(String filename,
                                     boolean isEnabled,
                                     Map<String, Map<String, Object>> customQuestObjective,
-                                    List<String> customQuestReward,
+                                    List<?> customQuestReward,
                                     int questLevel,
                                     String questName,
                                     List<String> questLore) {
@@ -104,22 +114,57 @@ public class CustomQuestsConfigFields extends CustomConfigFields {
         if (fileConfiguration.contains("customObjectives") && fileConfiguration.get("customObjectives") instanceof List)
             updateOldStringFormat(fileConfiguration.getStringList("customObjectives"));
         this.customObjectives = processQuestObjectives();
-        this.customRewardsList = processStringList("customRewards", customRewardsList, new ArrayList<>(), true);
+        // A server's existing reward list may predate choices, or specify its own one-pick options.
+        int defaultPicks = configHas("customRewards") ? 0 : rewardChoices;
+        this.customRewardsList = processList("customRewards",
+                customRewardsList == null ? new ArrayList<>() : new ArrayList<>(customRewardsList), new ArrayList<>(), true);
+        this.rewardChoices = processInt("rewardChoices", defaultPicks, 0, false);
+        if (fileConfiguration.contains("rewardChoices") && rewardChoices < 1) {
+            Logger.warn("Invalid rewardChoices in " + filename + ". Expected a positive number of picks.");
+            isEnabled = false;
+        }
+        Object chance = fileConfiguration.get("rewardChoiceChance", 1.0);
+        if (chance instanceof Number number && number.doubleValue() >= 0 && number.doubleValue() <= 1) {
+            rewardChoiceChance = number.doubleValue();
+        } else {
+            Logger.warn("Invalid rewardChoiceChance in " + filename + ". Expected a number from 0 to 1.");
+            isEnabled = false;
+        }
+        try {
+            classLootRank = Rank.valueOf(
+                    fileConfiguration.getString("classLootRank", "TRASH").toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            Logger.warn("Invalid classLootRank in " + filename + ". Using TRASH.");
+            classLootRank = Rank.TRASH;
+        }
+        classLootDifficulty = fileConfiguration.getString("classLootDifficulty", "AUTO").toUpperCase(Locale.ROOT);
+        if (!Set.of("AUTO", "NORMAL", "HARD", "MYTHIC").contains(classLootDifficulty)) {
+            Logger.warn("Invalid classLootDifficulty in " + filename + ". Using AUTO.");
+            classLootDifficulty = "AUTO";
+        }
         this.questAcceptPermission = processString("questAcceptPermission", questAcceptPermission, null, false);
         this.questAcceptPermissions = processStringList("questAcceptPermissions", questAcceptPermissions, null, false);
         this.questLockoutPermission = processString("questLockoutPermission", questLockoutPermission, null, false);
         this.questLockoutMinutes = processInt("questLockoutMinutes", questLockoutMinutes, -1, false);
-        this.questName = translatable(filename, "name", processString("name", questName, filename, true));
-        this.questLore = translatable(filename, "questLore", processStringList("questLore", questLore, new ArrayList<>(), false));
+        this.questName = translatableText(filename, "name", processString("name", questName, filename, true));
+        this.questLore = translatableText(filename, "questLore", processStringList("questLore", questLore, new ArrayList<>(), false));
         this.temporaryPermissions = processStringList("temporaryPermissions", temporaryPermissions, new ArrayList<>(), false);
-        this.questAcceptDialog = translatable(filename, "questAcceptDialog", processStringList("questAcceptDialog", questAcceptDialog, new ArrayList<>(), false));
-        this.questCompleteDialog = translatable(filename, "questCompleteMessage", processStringList("questCompleteMessage", questCompleteDialog, new ArrayList<>(), false));
+        this.questAcceptDialog = translatableText(filename, "questAcceptDialog", processStringList("questAcceptDialog", questAcceptDialog, new ArrayList<>(), false));
+        this.questCompleteDialog = translatableText(filename, "questCompleteMessage", processStringList("questCompleteMessage", questCompleteDialog, new ArrayList<>(), false));
         this.questCompleteCommands = processStringList("questCompleteCommands", questCompleteCommands, new ArrayList<>(), false);
         this.turnInNPC = processString("turnInNPC", turnInNPC, "", false);
         this.trackable = processBoolean("trackable", trackable, true, false);
         this.questLevel = processInt("questLevel", questLevel, 0, false);
         this.questAcceptSound = processString("questAcceptSound", questAcceptSound, "", false);
         this.questCompleteSound = processString("questCompleteSound", questCompleteSound, "", false);
+        if (isEnabled) {
+            try {
+                com.magmaguy.elitemobs.quests.objectives.CustomObjectivesParser.processCustomObjectives(this);
+            } catch (IllegalArgumentException invalidObjective) {
+                isEnabled = false;
+                Logger.warn("Quest " + filename + " was disabled because an objective is invalid: " + invalidObjective.getMessage());
+            }
+        }
     }
 
     private void updateOldStringFormat(List<String> oldList) {
@@ -174,11 +219,14 @@ public class CustomQuestsConfigFields extends CustomConfigFields {
                 parsedObjectives.put(maps.getKey(), parseQuestObjective(maps.getKey(), maps.getValue()));
             return parsedObjectives;
 
-        } else
-            rawMap = fileConfiguration.getConfigurationSection("customObjectives").getValues(false);
+        } else {
+            ConfigurationSection section = fileConfiguration.getConfigurationSection("customObjectives");
+            rawMap = section == null ? null : section.getValues(false);
+        }
 
         if (rawMap == null) {
             Logger.warn("Failed to parse custom objectives for " + filename);
+            isEnabled = false;
             return new HashMap<>();
         }
         //Parse for the specific translatable elements
@@ -197,9 +245,10 @@ public class CustomQuestsConfigFields extends CustomConfigFields {
         Map<String, Object> parsedMap = new HashMap<>();
         for (Map.Entry<String, Object> entry : objectiveValues.entrySet())
             if (entry.getKey().equals("dialog"))
-                parsedMap.put(entry.getKey(), translatable(filename, "customObjectives." + objectiveName + "." + entry.getKey(), (List<String>) entry.getValue()));
-            else if (entry.getKey().equals("npcName") || entry.getKey().equals("location"))
-                parsedMap.put(entry.getKey(), translatable(filename, "customObjectives." + objectiveName + "." + entry.getKey(), (String) entry.getValue()));
+                parsedMap.put(entry.getKey(), translatableText(filename, "customObjectives." + objectiveName + "." + entry.getKey(), (List<String>) entry.getValue()));
+            else if (entry.getKey().equals("npcName") || entry.getKey().equals("itemName")
+                    || entry.getKey().equals("name") || entry.getKey().equals("location"))
+                parsedMap.put(entry.getKey(), translatableText(filename, "customObjectives." + objectiveName + "." + entry.getKey(), (String) entry.getValue()));
             else
                 parsedMap.put(entry.getKey(), entry.getValue());
         return parsedMap;

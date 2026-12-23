@@ -39,6 +39,7 @@ public class ArenaMenu {
         private static final Map<Inventory, MenuContainer> menus = new HashMap<>();
 
         public static void shutdown() {
+            EliteMenu.closeViewers(menus.keySet());
             menus.clear();
         }
 
@@ -47,15 +48,15 @@ public class ArenaMenu {
             Player player = ((Player) event.getWhoClicked()).getPlayer();
             if (!menus.containsKey(event.getInventory())) return;
             event.setCancelled(true);
+            // getSlot() is relative to the clicked inventory: without this, hotbar slots matched the buttons.
+            if (!EliteMenu.isTopMenu(event)) return;
             if (event.getSlot() == ArenaMenuConfig.getPlayerItemSlot()) {
                 ArenaInstance arenaInstance = menus.get(event.getInventory()).getArenaInstance();
-                if (arenaInstance.getCustomArenasConfigFields().getPermission() != null &&
-                        !arenaInstance.getCustomArenasConfigFields().getPermission().isEmpty())
-                    if (!player.hasPermission(arenaInstance.getCustomArenasConfigFields().getPermission())) {
-                        player.sendMessage(ArenasConfig.getNoArenaPermissionMessage());
-                        player.closeInventory();
-                        return;
-                    }
+                if (!com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns.mayEnter(player, arenaInstance.getCustomArenasConfigFields().getPermission())) {
+                    player.sendMessage(ArenasConfig.getNoArenaPermissionMessage());
+                    player.closeInventory();
+                    return;
+                }
                 menus.get(event.getInventory()).getArenaInstance().addNewPlayer(player);
                 player.closeInventory();
                 return;

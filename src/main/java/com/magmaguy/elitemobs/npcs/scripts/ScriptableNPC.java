@@ -5,8 +5,8 @@ import com.magmaguy.magmacore.scripting.ScriptHook;
 import com.magmaguy.magmacore.scripting.ScriptInstance;
 import com.magmaguy.magmacore.scripting.ScriptableEntity;
 import com.magmaguy.magmacore.scripting.tables.LuaLivingEntityTable;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
@@ -45,10 +45,6 @@ public class ScriptableNPC extends ScriptableEntity {
 
     public ScriptableNPC(NPCEntity npcEntity) {
         this.npcEntity = npcEntity;
-    }
-
-    public NPCEntity getNpcEntity() {
-        return npcEntity;
     }
 
     @Override

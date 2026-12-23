@@ -1,10 +1,20 @@
 package com.magmaguy.elitemobs.combatsystem;
 
+import com.magmaguy.easyminecraftgoals.NMSAdapter;
+import com.magmaguy.easyminecraftgoals.NMSManager;
+import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.magmacore.util.Logger;
 import org.bukkit.Bukkit;
+import org.bukkit.configuration.file.YamlConfiguration;
+
+import java.io.File;
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * Owns the live, playtested EliteMobs combat curve: exponential elite health plus the offensive
- * and defensive skill adjustments used by the damage pipelines. Experimental level-difference
+ * and defensive skill adjustments used by the damage pipelines. Advanced level-difference
  * damage modifiers intentionally do not live here.
  */
 public class LevelScaling {
@@ -49,19 +59,192 @@ public class LevelScaling {
      * <p>
      * EliteMobs writes this value to spigot.yml at startup under settings.attribute.maxHealth.max.
      * Runtime health clamping should use {@link #getMinecraftMaxHealth()} so it follows the server's active value.
+     * <p>
+     * Large and finite: a level 200 boss with a health multiplier of 15 needs about 3.6E13, and entity health is a
+     * float, so an unbounded cap would let extreme levels overflow it.
      */
-    public static final double DEFAULT_MINECRAFT_MAX_HEALTH = 2048D;
+    public static final double DEFAULT_MINECRAFT_MAX_HEALTH = 1.0E15D;
+
+    /** The spigot.yml key that holds the server's max health cap. */
+    public static final String SPIGOT_MAX_HEALTH_KEY = "settings.attribute.maxHealth.max";
+
+    private static final String SPIGOT_CONFIG_CLASS = "org.spigotmc.SpigotConfig";
+
+    /** Where a server without spigot.yml (Paper 26.4 and newer) keeps the same cap, in config/paper-global.yml. */
+    public static final String PAPER_MAX_HEALTH_KEY = "attributes.overrides.minecraft:max_health.max";
+
+    /**
+     * Resolves SpigotConfig.maxHealth once; the value itself is still read on every call so a re-applied cap shows
+     * up immediately. Null when there is no Spigot server (pure unit tests).
+     */
+    private static final class SpigotMaxHealthField {
+        private static final Field FIELD = resolve();
+
+        private static Field resolve() {
+            try {
+                return Class.forName(SPIGOT_CONFIG_CLASS).getField("maxHealth");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                return null;
+            }
+        }
+    }
 
     public static double getMinecraftMaxHealth() {
         try {
-            double configuredMaxHealth = Bukkit.getServer().spigot().getConfig().getDouble(
-                    "settings.attribute.maxHealth.max",
-                    DEFAULT_MINECRAFT_MAX_HEALTH);
-            if (Double.isFinite(configuredMaxHealth) && configuredMaxHealth > 0D) return configuredMaxHealth;
+            // Spigot applies the spigot.yml cap at startup and keeps the applied value here. The configuration can
+            // already hold a higher cap that the server does not enforce yet.
+            Field maxHealthField = SpigotMaxHealthField.FIELD;
+            if (maxHealthField != null) {
+                double activeMaxHealth = maxHealthField.getDouble(null);
+                if (Double.isFinite(activeMaxHealth) && activeMaxHealth > 0D) return activeMaxHealth;
+            }
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // Pure unit tests have no Spigot server; fall back to the configuration.
+        }
+        try {
+            // A server without SpigotConfig (Paper 26.4 and newer) keeps the cap on the attribute alone.
+            NMSAdapter adapter = NMSManager.getAdapter();
+            if (adapter != null) {
+                double activeMaxHealth = adapter.getMaxHealthCap();
+                if (Double.isFinite(activeMaxHealth) && activeMaxHealth > 0D) return activeMaxHealth;
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // Fall back to the configuration.
+        }
+        try {
+            YamlConfiguration spigotConfig = spigotConfig();
+            if (spigotConfig != null) {
+                double configuredMaxHealth = spigotConfig.getDouble(SPIGOT_MAX_HEALTH_KEY, DEFAULT_MINECRAFT_MAX_HEALTH);
+                if (Double.isFinite(configuredMaxHealth) && configuredMaxHealth > 0D) return configuredMaxHealth;
+            }
         } catch (Exception ignored) {
             // Bukkit is not initialized in pure unit tests.
         }
         return DEFAULT_MINECRAFT_MAX_HEALTH;
+    }
+
+    /** The setting that holds the server's max health cap, as an admin looks for it: the key and its file. */
+    public static String maxHealthSetting() {
+        boolean spigotYml;
+        try {
+            spigotYml = spigotConfig() != null;
+        } catch (RuntimeException noServer) {
+            spigotYml = true;
+        }
+        return spigotYml ? SPIGOT_MAX_HEALTH_KEY + " in spigot.yml" : PAPER_MAX_HEALTH_KEY + " in config/paper-global.yml";
+    }
+
+    /** spigot.yml as the server holds it, or null on a server that has none (Paper 26.4 and newer). */
+    private static YamlConfiguration spigotConfig() {
+        try {
+            return Bukkit.getServer().spigot().getConfig();
+        } catch (LinkageError absent) {
+            return null;
+        }
+    }
+
+    /**
+     * The startup step: raises a spigot.yml max health cap below {@link #DEFAULT_MINECRAFT_MAX_HEALTH} to that value,
+     * saves spigot.yml and applies the cap to the running server. Installs written at the 2048 of earlier versions,
+     * or at the server's default of 1024, are raised on their next start. A higher value is left alone.
+     */
+    public static void raiseServerMaxHealthCap() {
+        YamlConfiguration spigotConfig = spigotConfig();
+        if (spigotConfig == null) {
+            raiseAttributeMaxHealthCap();
+            return;
+        }
+        double configuredMaxHealth = spigotConfig.getDouble(SPIGOT_MAX_HEALTH_KEY);
+        if (!Double.isFinite(configuredMaxHealth) || configuredMaxHealth < DEFAULT_MINECRAFT_MAX_HEALTH) {
+            spigotConfig.set(SPIGOT_MAX_HEALTH_KEY, DEFAULT_MINECRAFT_MAX_HEALTH);
+            try {
+                File spigotConfigContainer = new File(MetadataHandler.PLUGIN.getDataFolder().getParentFile()
+                        .getCanonicalFile().getParentFile(), "spigot.yml");
+                spigotConfig.save(spigotConfigContainer);
+                Logger.info("New default max health set correctly!");
+            } catch (IOException e) {
+                Logger.warn("Failed to save max health value! For the plugin to work correctly, you should increase "
+                        + SPIGOT_MAX_HEALTH_KEY + " in spigot.yml to " + DEFAULT_MINECRAFT_MAX_HEALTH);
+            }
+        }
+        // The server enforces the cap it started with, so a raised cap must be applied before elites use it.
+        if (getMinecraftMaxHealth() < DEFAULT_MINECRAFT_MAX_HEALTH) {
+            applySpigotAttributeCaps();
+            if (getMinecraftMaxHealth() < DEFAULT_MINECRAFT_MAX_HEALTH)
+                Logger.warn("Restart the server to apply the max health of " + DEFAULT_MINECRAFT_MAX_HEALTH
+                        + " set in spigot.yml. Until then, elite health is capped at " + getMinecraftMaxHealth() + ".");
+        }
+    }
+
+    /**
+     * The startup step on a server without spigot.yml (Paper 26.4 and newer), where the cap lives on the attribute
+     * and in config/paper-global.yml. Raises a lower cap in that file, as the spigot.yml step does, and on the
+     * running server, because the file is only read at startup.
+     */
+    private static void raiseAttributeMaxHealthCap() {
+        String setting = PAPER_MAX_HEALTH_KEY + " in config/paper-global.yml";
+        PaperCap file = PaperCap.NO_FILE;
+        try {
+            File paperConfig = new File(MetadataHandler.PLUGIN.getDataFolder().getParentFile().getCanonicalFile()
+                    .getParentFile(), "config" + File.separator + "paper-global.yml");
+            file = raisePaperMaxHealthCap(paperConfig);
+            if (file == PaperCap.RAISED) Logger.info("New default max health set correctly!");
+        } catch (IOException | RuntimeException e) {
+            Logger.warn("Failed to save max health value! For the plugin to work correctly, you should increase "
+                    + setting + " to " + DEFAULT_MINECRAFT_MAX_HEALTH);
+        }
+        NMSAdapter adapter = NMSManager.getAdapter();
+        double before = adapter == null ? -1D : adapter.getMaxHealthCap();
+        if (before >= DEFAULT_MINECRAFT_MAX_HEALTH) return;
+        if (adapter != null && adapter.raiseMaxHealthCap(DEFAULT_MINECRAFT_MAX_HEALTH)) {
+            // Said only when the file could not take it: otherwise the next start has the cap from the beginning.
+            if (file == PaperCap.NO_FILE)
+                Logger.info("Raised the server's max health cap from " + before + " to " + DEFAULT_MINECRAFT_MAX_HEALTH
+                        + " until it stops. To make it permanent, set " + setting + ".");
+        } else {
+            Logger.warn("Could not raise the server's max health cap. Restart the server to apply " + setting
+                    + ". Until then, elite health is capped at " + getMinecraftMaxHealth() + ".");
+        }
+    }
+
+    /** What {@link #raisePaperMaxHealthCap(File)} found: no file, a cap it raised, or one that was high enough. */
+    enum PaperCap { NO_FILE, RAISED, SUFFICIENT }
+
+    /**
+     * Raises the max health cap in a paper-global.yml below {@link #DEFAULT_MINECRAFT_MAX_HEALTH} to that value and
+     * saves the file. A higher value is left alone, and so is everything else in the file. A server that is not
+     * Paper 26.4 or newer has no such file.
+     */
+    static PaperCap raisePaperMaxHealthCap(File paperConfig) throws IOException {
+        if (!paperConfig.isFile()) return PaperCap.NO_FILE;
+        YamlConfiguration config = new YamlConfiguration();
+        // Paper writes long lines; Bukkit's default width would fold them.
+        config.options().width(Integer.MAX_VALUE);
+        try {
+            config.load(paperConfig);
+        } catch (org.bukkit.configuration.InvalidConfigurationException invalid) {
+            throw new IOException(invalid);
+        }
+        double configured = config.getDouble(PAPER_MAX_HEALTH_KEY, -1D);
+        if (Double.isFinite(configured) && configured >= DEFAULT_MINECRAFT_MAX_HEALTH) return PaperCap.SUFFICIENT;
+        config.set(PAPER_MAX_HEALTH_KEY, DEFAULT_MINECRAFT_MAX_HEALTH);
+        config.save(paperConfig);
+        return PaperCap.RAISED;
+    }
+
+    /**
+     * Re-applies Spigot's attribute caps from the in-memory spigot.yml. Spigot reads them only at startup, so a max
+     * health cap EliteMobs raises later would otherwise wait for a restart. Check {@link #getMinecraftMaxHealth()}
+     * afterwards; it still reports the old cap if the server could not re-apply it.
+     */
+    public static void applySpigotAttributeCaps() {
+        try {
+            Method attributeMaxes = Class.forName(SPIGOT_CONFIG_CLASS).getDeclaredMethod("attributeMaxes");
+            attributeMaxes.setAccessible(true);
+            attributeMaxes.invoke(null);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            // The server keeps its startup cap until it restarts.
+        }
     }
 
     // ========================================

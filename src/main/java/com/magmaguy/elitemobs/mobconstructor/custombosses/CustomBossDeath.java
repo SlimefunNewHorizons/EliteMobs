@@ -1,6 +1,8 @@
 package com.magmaguy.elitemobs.mobconstructor.custombosses;
 
+import com.magmaguy.elitemobs.announcements.InstancedBossAudience;
 import com.magmaguy.elitemobs.api.EliteMobDeathEvent;
+import com.magmaguy.elitemobs.combatsystem.ScaledCombatRewardResolver;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.ondeathcommands.OnDeathCommands;
 import com.magmaguy.elitemobs.thirdparty.discordsrv.DiscordSRVAnnouncement;
@@ -19,6 +21,7 @@ public class CustomBossDeath implements Listener {
 
     private static void doLoot(CustomBossEntity customBossEntity) {
         if (customBossEntity.isTriggeredAntiExploit()) return;
+        com.magmaguy.elitemobs.items.ClassLootCoverage.dropLoot(customBossEntity);
         if (customBossEntity.customBossesConfigFields.getUniqueLootList() == null ||
                 customBossEntity.customBossesConfigFields.getUniqueLootList().isEmpty()) return;
 
@@ -33,13 +36,28 @@ public class CustomBossDeath implements Listener {
             if (lockedOutPlayers.contains(player)) continue;
             dropLoot(player, customBossEntity);
         }
+        for (Player player : com.magmaguy.elitemobs.parties.PartyManager.expandSharedCreditParticipants(
+                customBossEntity.getDamagers().keySet(), customBossEntity)) {
+            if (lockedOutPlayers.contains(player) || customBossEntity.getDamagers().containsKey(player)) continue;
+            dropLoot(player, customBossEntity, true);
+        }
     }
 
     public static void dropLoot(Player player, CustomBossEntity customBossEntity) {
-        customBossEntity.customBossesConfigFields.getCustomLootTable().bossDrop(player, customBossEntity.getLevel(), customBossEntity.getLocation(), customBossEntity);
+        dropLoot(player, customBossEntity, false);
     }
 
-    private static void doDeathMessage(CustomBossEntity customBossEntity) {
+    private static void dropLoot(Player player, CustomBossEntity boss, boolean materialsOnly) {
+        int rewardLevel = ScaledCombatRewardResolver.getRewardLevel(boss, player);
+        boss.customBossesConfigFields.getCustomLootTable().bossDrop(player, rewardLevel, boss.getLocation(), boss, materialsOnly);
+    }
+
+    /** A boss inside a dungeon instance tells that instance's players only; every other boss tells the server. */
+    private static void sendPublicDeathLine(CustomBossEntity customBossEntity, String line) {
+        InstancedBossAudience.send(customBossEntity, line, () -> Bukkit.broadcastMessage(line));
+    }
+
+    static void doDeathMessage(CustomBossEntity customBossEntity) {
         if (!MobCombatSettingsConfig.isEnableDeathMessages()) return;
 
         //Do death message
@@ -136,7 +154,7 @@ public class CustomBossDeath implements Listener {
                     if (string.contains("$players"))
                         string = string.replace("$players", playersList.toString());
                     if (customBossEntity.customBossesConfigFields.getAnnouncementPriority() > 0)
-                        Bukkit.broadcastMessage(ChatColorConverter.convert(string));
+                        sendPublicDeathLine(customBossEntity, ChatColorConverter.convert(string));
                     if (string.length() > 0)
                         if (customBossEntity.customBossesConfigFields.getAnnouncementPriority() > 2)
                             new DiscordSRVAnnouncement(ChatColorConverter.convert(string));
@@ -162,7 +180,7 @@ public class CustomBossDeath implements Listener {
                         for (Player player : customBossEntity.getDamagers().keySet())
                             player.sendMessage(ChatColorConverter.convert(deathMsg));
                     if (customBossEntity.customBossesConfigFields.getAnnouncementPriority() > 0)
-                        Bukkit.broadcastMessage(ChatColorConverter.convert(deathMsg));
+                        sendPublicDeathLine(customBossEntity, ChatColorConverter.convert(deathMsg));
                     if (customBossEntity.customBossesConfigFields.getAnnouncementPriority() > 2)
                         new DiscordSRVAnnouncement(ChatColorConverter.convert(deathMsg));
                 }

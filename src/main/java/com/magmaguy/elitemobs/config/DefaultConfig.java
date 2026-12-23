@@ -25,6 +25,8 @@ public class DefaultConfig extends ConfigurationFile {
     @Getter
     private static boolean alwaysShowNametags;
     @Getter
+    private static boolean usePassengerCombatLevelDisplay;
+    @Getter
     private static boolean preventEliteMobConversionOfNamedMobs;
     @Getter
     private static boolean doStrictSpawningRules;
@@ -41,6 +43,8 @@ public class DefaultConfig extends ConfigurationFile {
     @Getter
     private static boolean preventVanillaReinforcementsForEliteEntities;
     @Getter
+    private static boolean hideEliteDeathsFromConsole;
+    @Getter
     private static boolean doRegenerateContainers;
     @Getter
     private static int defaultTransitiveBlockLimiter;
@@ -48,6 +52,8 @@ public class DefaultConfig extends ConfigurationFile {
     private static int notificationThrottleSeconds;
     @Getter
     private static boolean onlyUseBedrockMenus;
+    @Getter
+    private static boolean allowDialogMenusForBedrockPlayers;
     @Getter
     private static int characterLimitForBookMenuPages;
     @Getter
@@ -65,6 +71,10 @@ public class DefaultConfig extends ConfigurationFile {
     @Getter
     private static String treasureChestNoDropMessage;
     @Getter
+    private static String treasureChestClaimFailedMessage;
+    @Getter
+    private static String bookTitle;
+    @Getter
     private static String bossAlreadyGoneMessage;
     @Getter
     private static boolean resetPlayerScaleOnLogin;
@@ -72,8 +82,6 @@ public class DefaultConfig extends ConfigurationFile {
     private static String enchantmentChallengeFailureMessage;
     @Getter
     private static String enchantmentChallengeSuccessMessage;
-    @Getter
-    private static String enchantmentChallengeInventoryFullMessage;
     @Getter
     private static String enchantmentChallengeConsequencesMessage;
     @Getter
@@ -83,9 +91,7 @@ public class DefaultConfig extends ConfigurationFile {
     @Getter
     private static boolean useRandomizedScalingForElites;
     @Getter
-    private static double bedrockNPCRoleYOffset;
-    @Getter
-    private static boolean autoDownloadPluginUpdates;
+    private static boolean autoUpdateTranslations;
 
     public static boolean useResourcePackModels(){
         return DefaultConfig.useResourcePackEvenIfResourcePackManagerIsNotInstalled || Bukkit.getPluginManager().isPluginEnabled("ResourcePackManager");
@@ -111,6 +117,13 @@ public class DefaultConfig extends ConfigurationFile {
         ConfigurationEngine.fileSaverOnlyDefaults(instance.fileConfiguration, instance.file);
     }
 
+    // The global wizard keeps all plugin lifecycles intact until the administrator restarts.
+    public static boolean saveSetupLanguage(String filename) {
+        if (!ConfigurationEngine.writeValue(filename, instance.file, instance.getFileConfiguration(), "language")) return false;
+        language = filename;
+        return true;
+    }
+
     public static void setLanguage(CommandSender commandSender, String filename) {
         language = filename;
         instance.fileConfiguration.set("language", filename);
@@ -124,12 +137,45 @@ public class DefaultConfig extends ConfigurationFile {
         language = ConfigurationEngine.setString(
                 List.of("Sets the language file used by EliteMobs", "Do NOT change this manually! It is meant to be installed with the command '/em language <languagefile>'"),
                 file, fileConfiguration, "language", "english", false);
+        //Read before the translations load, because loading them applies a downloaded update
+        autoUpdateTranslations = ConfigurationEngine.setBoolean(
+                List.of("Sets whether EliteMobs downloads updated translations for the language set with '/em language'.",
+                        "It checks magmaguy.com at startup and every 24 hours, and applies an update on the next restart or '/em reload'.",
+                        "Translations you edited in the language file are kept."),
+                fileConfiguration, "autoUpdateTranslations", true);
         //This needs to be initialized as soon as the language is figured out
         new TranslationsConfig();
 
         alwaysShowNametags = ConfigurationEngine.setBoolean(
                 List.of("Sets whether elites and bosses spawned by elitemobs will always show their nametags.", "Not recommended!"),
                 fileConfiguration, "alwaysShowEliteMobNameTags", false);
+        // Minecraft hides the name of a player something rides unless that player is on a scoreboard team, so
+        // passenger labels hid names on most servers. Following text is now the default; the earlier stock value
+        // is switched once and any later choice is kept.
+        boolean followingTextDefaultApplied = ConfigurationEngine.setBoolean(
+                List.of("Internal marker for the one-time switch of combat labels to following text. Do not edit."),
+                fileConfiguration, "combatLabelFollowingTextDefaultApplied", false);
+        if (!followingTextDefaultApplied) {
+            fileConfiguration.set("usePassengerCombatLevelDisplay", false);
+            fileConfiguration.set("combatLabelFollowingTextDefaultApplied", true);
+        }
+        // Passenger labels are the default again: MagmaCore now keeps a team-less player's name with a
+        // client-only scoreboard team, so the reason for the earlier switch to following text is gone. The
+        // stock value is switched once; any later choice is kept.
+        boolean passengerDefaultApplied = ConfigurationEngine.setBoolean(
+                List.of("Internal marker for the one-time switch of combat labels back to passengers. Do not edit."),
+                fileConfiguration, "combatLabelPassengerDefaultApplied", false);
+        if (!passengerDefaultApplied) {
+            fileConfiguration.set("usePassengerCombatLevelDisplay", true);
+            fileConfiguration.set("combatLabelPassengerDefaultApplied", true);
+        }
+        usePassengerCombatLevelDisplay = ConfigurationEngine.setBoolean(
+                List.of("Mounts player combat labels as packet-only passengers, which the client places from the player's own",
+                        "position every frame, so the label never trails on foot. Other players keep seeing the player's name:",
+                        "a team-less player gets a client-only scoreboard team with name tags always visible on each viewer's client.",
+                        "False uses following text, which teleports after the player with a short glide. Passenger mode still falls",
+                        "back to following text while another entity rides the player."),
+                fileConfiguration, "usePassengerCombatLevelDisplay", true);
         preventEliteMobConversionOfNamedMobs = ConfigurationEngine.setBoolean(
                 List.of("Sets whether EliteMobs will prevent converting named mobs to elites.", "Especially important for compatibility with other plugins."),
                 fileConfiguration, "preventEliteMobConversionOfNamedMobs", true);
@@ -153,6 +199,11 @@ public class DefaultConfig extends ConfigurationFile {
         preventVanillaReinforcementsForEliteEntities = ConfigurationEngine.setBoolean(
                 List.of("Sets if elites will prevent spawning vanilla reinforcements, such as for the Zombie reinforcement feature."),
                 fileConfiguration, "preventVanillaReinforcementsForEliteEntities", true);
+        hideEliteDeathsFromConsole = ConfigurationEngine.setBoolean(
+                List.of("Sets if EliteMobs hides Minecraft's 'Named entity ... died' console line for elites and bosses.",
+                        "Minecraft logs that line for every mob with a custom name, and every elite has one, so mob farms flood the console.",
+                        "Other named mobs, such as name-tagged pets, still log. spigot.yml's log-named-deaths turns the line off for every mob."),
+                fileConfiguration, "hideEliteDeathsFromConsole", true);
         try {
             defaultSpawnLocation = ConfigurationLocation.serialize(
                     ConfigurationEngine.setString(
@@ -174,6 +225,11 @@ public class DefaultConfig extends ConfigurationFile {
         onlyUseBedrockMenus = ConfigurationEngine.setBoolean(
                 List.of("Sets whether the /em menu will only use the inventory-based menu style which is compatible with bedrock.", "As a reminder, players can otherwise do the command /em alt to switch between /em menu styles"),
                 fileConfiguration, "onlyUseBedrockMenus", false);
+        allowDialogMenusForBedrockPlayers = ConfigurationEngine.setBoolean(
+                List.of("Sets whether Bedrock players get the dialog version of the /em, quest and class menus instead of the inventory version.",
+                        "Only turn this on if your Geyser turns Paper dialogs into Bedrock forms (Geyser 2.8.2 or newer). Needs Minecraft 1.21.6 or newer.",
+                        "Shops and other inventory-only menus stay inventories."),
+                fileConfiguration, "allowDialogMenusForBedrockPlayers", false);
         characterLimitForBookMenuPages = ConfigurationEngine.setInt(
                 List.of("Sets the character limit per line for book menu pages.", "Lower this amount if text is getting cut off in book menus such as for quests"),
                 fileConfiguration, "characterLimitForBookMenuPagesV2", 170);
@@ -195,6 +251,13 @@ public class DefaultConfig extends ConfigurationFile {
         treasureChestNoDropMessage = ConfigurationEngine.setString(
                 List.of("Sets the message that appears when a player opens a treasure chest but gets nothing"),
                 file, fileConfiguration, "treasureChestNoDropMessage", "&8[EliteMobs] &cYou didn't get anything! Better luck next time!", true);
+        treasureChestClaimFailedMessage = ConfigurationEngine.setString(
+                List.of("Sets the message that appears when a treasure chest could not save a player's claim, so it does not open."),
+                file, fileConfiguration, "treasureChestClaimFailedMessage", "This chest could not save your claim. Please try again later.", true);
+        bookTitle = ConfigurationEngine.setString(
+                List.of("Sets the title of the books EliteMobs opens, such as the status book and quest books.",
+                        "Minecraft limits book titles to 32 characters."),
+                file, fileConfiguration, "bookTitle", "EliteMobs Book", true);
         bossAlreadyGoneMessage = ConfigurationEngine.setString(
                 List.of("Sets the message that appears when a player tries to track a boss that is no longer valid"),
                 file, fileConfiguration, "bossAlreadyGoneMessage", "&c[EliteMobs] Sorry, this boss is already gone!", true);
@@ -205,10 +268,6 @@ public class DefaultConfig extends ConfigurationFile {
         enchantmentChallengeSuccessMessage = ConfigurationEngine.setString(
                 List.of("Sets the message sent to players when they succeed an enchantment challenge"),
                 file, fileConfiguration, "enchantmentChallengeSuccessMessage", "&8[EliteMobs] &2Successful enchantment!", true);
-
-        enchantmentChallengeInventoryFullMessage = ConfigurationEngine.setString(
-                List.of("Sets the message sent to players when their inventory is full during an enchantment challenge"),
-                file, fileConfiguration, "enchantmentChallengeInventoryFullMessage", "&8[EliteMobs] &cYour inventory was full so the item you were trying to upgrade has been deleted! It will be restored if your item is not full by the time you leave the instanced dungeon.", true);
 
         enchantmentChallengeConsequencesMessage = ConfigurationEngine.setString(
                 List.of("Sets the message sent to players about the consequences of an enchantment challenge"),
@@ -227,14 +286,7 @@ public class DefaultConfig extends ConfigurationFile {
                 List.of("Sets whether the scale (size) of the elites will be slightly randomized, for variety.",
                         "May mess with spawners, which may or may not be a good thing (I think it is >:] )"),
                 fileConfiguration, "useRandomizedScalingForElites", false);
-        bedrockNPCRoleYOffset = ConfigurationEngine.setDouble(
-                List.of("Height (in blocks above the NPC's feet) of the role tag shown to Bedrock (Geyser) players.",
-                        "Bedrock clients can't render the Java TextDisplay role tag, so Bedrock players are instead shown",
-                        "an armor-stand name at this height, meant to sit just above the disguised NPC's name.",
-                        "Java players are unaffected (they keep the normal role tag). Tune this with a Bedrock client.",
-                        "Floodgate or Geyser must also run on this backend so EliteMobs can identify Bedrock players.",
-                        "A proxy-only install without a backend identity API cannot provide this fallback."),
-                fileConfiguration, "bedrockNPCRoleYOffset", 2.2);
-        autoDownloadPluginUpdates = NightbreakPluginUpdater.setAutoDownloadConfigDefault(fileConfiguration);
+        // MagmaCore's NightbreakPluginUpdater reads this key itself; this call only writes its default.
+        NightbreakPluginUpdater.setAutoDownloadConfigDefault(fileConfiguration);
     }
 }

@@ -25,13 +25,11 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
-import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitRunnable;
 
 import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -41,18 +39,19 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public class ProceduralShopMenu {
 
-    private static final List<Integer> validSlots = ProceduralShopMenuConfig.storeSlots;
     public static Set<UUID> cooldownPlayers = new HashSet<>();
 
     public static void shutdown() {
         cooldownPlayers.clear();
+        EliteMenu.closeViewers(ProceduralShopMenuEvents.menus);
         ProceduralShopMenuEvents.menus.clear();
     }
 
     public static void shopInitializer(Player player) {
 
         if (!EconomySettingsConfig.isEnableEconomy()) return;
-        BuyOrSellMenu.constructBuyOrSellMenu(player, BuyOrSellMenuConfig.BUY_PROCEDURAL_ITEM);
+        BuyOrSellMenu.constructBuyOrSellMenu(player, BuyOrSellMenuConfig.BUY_PROCEDURAL_ITEM,
+                () -> shopConstructor(player));
 
     }
 
@@ -81,19 +80,18 @@ public class ProceduralShopMenu {
     }
 
     private static void shopContents(Inventory shopInventory, Player player) {
-        for (int i : validSlots) {
-            // Generate a random material first
-            Material material = MaterialGenerator.generateRandomMaterial();
-            if (material == null) continue;
+        for (int i : ProceduralShopMenuConfig.storeSlots) {
+            var itemType = MaterialGenerator.generateRandomItemType();
+            if (itemType == null) continue;
 
             // Determine the skill type for this material
-            SkillType skillType = SkillType.fromMaterialIncludingArmor(material);
+            SkillType skillType = itemType.skill();
 
             // Calculate item level based on player's skill level for this item type
             int itemLevel = calculateItemLevel(player, skillType);
 
             // Construct item with the specific material and calculated level
-            ItemStack itemStack = ItemConstructor.constructItemWithMaterial(material, itemLevel, player, true);
+            ItemStack itemStack = ItemConstructor.constructProceduralItem(itemType, itemLevel, null, player, true);
             if (itemStack == null) continue;
 
             new EliteItemLore(itemStack, true);
@@ -156,15 +154,12 @@ public class ProceduralShopMenu {
         public void onClick(InventoryClickEvent event) {
 
             if (!EliteMenu.isEliteMenu(event, menus)) return;
-            if (event.getClickedInventory() == null || !event.getClickedInventory().getType().equals(InventoryType.CHEST)) {
-                event.setCancelled(true);
-                return;
-            }
             event.setCancelled(true);
+            if (!EliteMenu.isTopMenu(event)) return;
             if (!SharedShopElements.itemNullPointerPrevention(event)) return;
 
             //reroll loot button
-            if (event.getCurrentItem().getItemMeta().getDisplayName().equals(ProceduralShopMenuConfig.rerollItem.getItemMeta().getDisplayName())) {
+            if (event.getSlot() == ProceduralShopMenuConfig.rerollSlot) {
                 if (cooldownPlayers.contains(event.getWhoClicked().getUniqueId())) {
                     event.setCancelled(true);
                     return;
@@ -183,7 +178,7 @@ public class ProceduralShopMenu {
                 return;
             }
 
-            if (!ItemTagger.isEliteItem(event.getCurrentItem())) {
+            if (!ProceduralShopMenuConfig.storeSlots.contains(event.getSlot()) || !ItemTagger.isEliteItem(event.getCurrentItem())) {
                 event.setCancelled(true);
                 return;
             }
@@ -202,34 +197,22 @@ public class ProceduralShopMenu {
                 }
 
             //These slots are for buying items
-            if (EliteMenu.isTopMenu(event)) {
+            if (!inventoryHasFreeSlots) {
 
-                if (!inventoryHasFreeSlots) {
+                player.sendMessage(ProceduralShopMenuConfig.messageFullInventory);
+                player.closeInventory();
 
-                    player.sendMessage(ProceduralShopMenuConfig.messageFullInventory);
-                    player.closeInventory();
-
-                } else if (EconomyHandler.checkCurrency(player.getUniqueId()) >= itemValue) {
-                    // Check gear restriction before allowing purchase
-                    if (!GearRestrictionHandler.canEquip(player, itemStack)) {
-                        GearRestrictionHandler.sendRestrictionMessage(player, itemStack);
-                        return;
-                    }
-
-                    // Player has enough money and meets skill requirements
-                    EconomyHandler.subtractCurrency(player.getUniqueId(), itemValue);
-                    new EliteItemLore(itemStack, false);
-                    player.getInventory().addItem(itemStack);
-                    populateShop(event.getInventory(), Bukkit.getPlayer(event.getWhoClicked().getUniqueId()));
-                    SharedShopElements.buyMessage(player, itemDisplayName, itemValue);
-
-                } else {
-
-                    player.closeInventory();
-                    menus.remove(player);
-                    SharedShopElements.insufficientFundsMessage(player, itemValue);
-
+            } else {
+                // Check gear restriction before allowing purchase
+                if (!GearRestrictionHandler.canEquip(player, itemStack)) {
+                    GearRestrictionHandler.sendRestrictionMessage(player, itemStack);
+                    return;
                 }
+
+                // Player has enough money and meets skill requirements
+                if (!SharedShopElements.purchase(player, itemStack, itemValue)) return;
+                populateShop(event.getInventory(), Bukkit.getPlayer(event.getWhoClicked().getUniqueId()));
+                SharedShopElements.buyMessage(player, itemDisplayName, itemValue);
 
             }
 

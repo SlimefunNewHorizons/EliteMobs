@@ -1,7 +1,7 @@
 package com.magmaguy.elitemobs.config;
 
 import com.magmaguy.elitemobs.MetadataHandler;
-import com.magmaguy.magmacore.util.FileUtils;
+import com.magmaguy.elitemobs.presentation.actionbar.ClassNameFontExport;
 import com.magmaguy.magmacore.util.Logger;
 
 import java.io.File;
@@ -10,25 +10,23 @@ import java.io.InputStream;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
-import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Set;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.stream.Stream;
 
 public class ConfigurationExporter {
-    private static final String RSP_RESOURCE_PATH = "em_rsp_defaults";
-    private static final String CHECKSUM_FILE = ".rsp_checksum";
+    private static final String RSP_RESOURCE_PATH = ResourcePackExport.PACK;
 
     private ConfigurationExporter() {
     }
@@ -58,82 +56,52 @@ public class ConfigurationExporter {
     }
 
     /**
-     * Exports the em_rsp_defaults folder from jar resources to the exports folder.
-     * Uses checksum comparison to avoid unnecessary copying.
+     * Exports the em_rsp_defaults folder from jar resources to the exports folder, through {@link ResourcePackExport}:
+     * nothing is written when the pack is current, and a new pack is built outside the folder ResourcePackManager
+     * merges and swapped in whole.
      */
     private static void exportResourcePack(Path exportsPath) throws IOException {
-        Path targetPath = exportsPath.resolve(RSP_RESOURCE_PATH);
-        Path checksumFile = exportsPath.resolve(CHECKSUM_FILE);
-
-        // Calculate checksum of resources in jar
         String jarChecksum = calculateJarResourceChecksum();
         if (jarChecksum == null) {
             Logger.warn("Could not calculate resource pack checksum from jar!");
             return;
         }
-
-        // Check if we need to copy (checksum mismatch or folder doesn't exist)
-        boolean needsCopy = true;
-        if (Files.exists(checksumFile) && Files.isDirectory(targetPath)) {
-            try {
-                String existingChecksum = Files.readString(checksumFile).trim();
-                if (existingChecksum.equals(jarChecksum)) {
-                    needsCopy = false;
-                }
-            } catch (IOException e) {
-                // If we can't read the checksum, we'll recopy
-            }
-        }
-
-        if (!needsCopy) {
-            return; // Resource pack is up to date
-        }
-
-        // Stage into a sibling tmp directory first, then swap it in, so a crash mid-copy never
-        // leaves a half-written resource pack at the final path.
-        Path stagingPath = exportsPath.resolve(RSP_RESOURCE_PATH + ".tmp");
-        Path backupPath = exportsPath.resolve(RSP_RESOURCE_PATH + ".backup");
-
-        // Recover the only complete copy if the previous process stopped between moving the live
-        // directory aside and installing its staged replacement. If the live directory exists,
-        // any leftover backup is merely from a completed swap and can be discarded.
-        if (!Files.exists(targetPath) && Files.isDirectory(backupPath))
-            Files.move(backupPath, targetPath);
-        else
-            FileUtils.deleteDirectory(backupPath);
-
-        FileUtils.deleteDirectory(stagingPath);
-        Files.createDirectories(stagingPath);
-
-        // Copy resources from jar into the staging directory
-        copyResourceFolder(RSP_RESOURCE_PATH, stagingPath);
-
-        // Swap the staged copy into place while retaining the old complete tree until the new one
-        // is live. A direct delete-then-move leaves no resource pack if the process stops between
-        // those operations.
-        boolean movedExistingPack = false;
-        if (Files.exists(targetPath)) {
-            Files.move(targetPath, backupPath);
-            movedExistingPack = true;
-        }
+        Set<Integer> codePoints;
         try {
-            Files.move(stagingPath, targetPath);
-        } catch (IOException exception) {
-            if (movedExistingPack && !Files.exists(targetPath) && Files.exists(backupPath))
-                Files.move(backupPath, targetPath);
-            throw exception;
+            codePoints = ClassNameFontExport.classNameCodePoints();
+        } catch (RuntimeException | LinkageError failure) {
+            Logger.warn("Could not list the characters of this server's class names (" + failure + ").");
+            codePoints = null;
         }
-        FileUtils.deleteDirectory(backupPath);
-
-        // Write checksum file via a tmp file so a partial write never masquerades as a valid checksum
-        Path checksumStaging = exportsPath.resolve(CHECKSUM_FILE + ".tmp");
-        Files.writeString(checksumStaging, jarChecksum);
+        ResourcePackExport export = new ResourcePackExport(exportsPath, jarChecksum, codePoints,
+                folder -> copyResourceFolder(RSP_RESOURCE_PATH, folder), ConfigurationExporter::openShippedPackFile);
+        ResourcePackExport.Outcome outcome;
         try {
-            Files.move(checksumStaging, checksumFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(checksumStaging, checksumFile, StandardCopyOption.REPLACE_EXISTING);
+            outcome = export.run();
+        } finally {
+            // Reported even when the export stops later: the folder is in the merge either way.
+            for (ResourcePackExport.Leftover leftover : export.leftInside())
+                Logger.warn("Could not move " + leftover.folder() + ", left by an earlier EliteMobs version, out of"
+                        + " resource_pack (" + leftover.why() + "). ResourcePackManager merges every folder in"
+                        + " resource_pack, so outdated files from it can end up in the server's resource pack, and the"
+                        + " class name font is exported whole until it is gone. EliteMobs tries again at every start;"
+                        + " if this message keeps coming back, stop the server and delete that folder.");
         }
-        Logger.info("Resource pack exported to resource_pack folder.");
+        if (export.cutFailure() != null)
+            Logger.warn("The class name font was not cut down to this server's class names (" + export.cutFailure()
+                    + "). Exported the whole font instead; the next start tries again.");
+        if (export.droppedPreviousFailure() != null)
+            Logger.warn("Could not remove the replaced resource pack (" + export.droppedPreviousFailure()
+                    + "); the next start removes it.");
+        if (outcome != ResourcePackExport.Outcome.UNCHANGED)
+            Logger.info("Resource pack exported to resource_pack folder.");
+    }
+
+    private static InputStream openShippedPackFile(String packPath) throws IOException {
+        InputStream stream = MetadataHandler.PLUGIN.getClass().getClassLoader()
+                .getResourceAsStream(RSP_RESOURCE_PATH + "/" + packPath);
+        if (stream == null) throw new IOException("Resource not found: " + RSP_RESOURCE_PATH + "/" + packPath);
+        return stream;
     }
 
     /**
@@ -141,7 +109,7 @@ public class ConfigurationExporter {
      */
     private static String calculateJarResourceChecksum() {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
             URL resourceUrl = MetadataHandler.PLUGIN.getClass().getClassLoader().getResource(RSP_RESOURCE_PATH);
 
             if (resourceUrl == null) {
@@ -197,9 +165,12 @@ public class ConfigurationExporter {
                     if (entryName.startsWith(resourcePath + "/")) {
                         // Get relative path from resource root
                         String relativePath = entryName.substring(resourcePath.length() + 1);
-                        if (relativePath.isEmpty()) continue;
+                        if (relativePath.isEmpty() || ClassNameFontExport.owns(relativePath)) continue;
 
-                        Path targetFile = targetPath.resolve(relativePath);
+                        Path root = targetPath.toAbsolutePath().normalize();
+                        Path targetFile = root.resolve(relativePath).normalize();
+                        if (!targetFile.startsWith(root))
+                            throw new IOException("Resource entry escapes the target folder: " + entryName);
 
                         if (entry.isDirectory()) {
                             Files.createDirectories(targetFile);
@@ -233,6 +204,7 @@ public class ConfigurationExporter {
         }
         for (Path sourcePath : sourcePaths) {
             Path targetFile = target.resolve(source.relativize(sourcePath));
+            if (ClassNameFontExport.owns(source.relativize(sourcePath).toString())) continue;
             if (Files.isDirectory(sourcePath)) {
                 Files.createDirectories(targetFile);
             } else {
@@ -242,20 +214,8 @@ public class ConfigurationExporter {
         }
     }
 
-    public static byte[] sha1CodeByteArray(File file) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-1");
-        try (InputStream fileInputStream = Files.newInputStream(file.toPath());
-             DigestInputStream digestInputStream = new DigestInputStream(fileInputStream, digest)) {
-            byte[] bytes = new byte[8192];
-            while (digestInputStream.read(bytes) != -1) {
-                // Reading through DigestInputStream updates the digest.
-            }
-        }
-        return digest.digest();
-    }
-
     static String calculateDirectoryChecksum(Path resourcePath) throws IOException, NoSuchAlgorithmException {
-        MessageDigest digest = MessageDigest.getInstance("SHA-1");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
         List<Path> files;
         try (Stream<Path> paths = Files.walk(resourcePath)) {
             files = paths

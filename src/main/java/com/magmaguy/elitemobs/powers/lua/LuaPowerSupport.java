@@ -1,7 +1,9 @@
 package com.magmaguy.elitemobs.powers.lua;
 
+import com.magmaguy.magmacore.util.ParticleNames;
 import com.magmaguy.elitemobs.combatsystem.ScaledCombatRewardResolver;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
+import com.magmaguy.elitemobs.instanced.InstanceEffectPolicy;
 import com.magmaguy.magmacore.util.TemporaryBlockManager;
 import com.magmaguy.elitemobs.explosionregen.Explosion;
 import com.magmaguy.elitemobs.items.ItemLootShower;
@@ -12,6 +14,7 @@ import com.magmaguy.elitemobs.playerdata.database.PlayerData;
 import com.magmaguy.elitemobs.powers.ProjectileDamage;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
 import com.magmaguy.elitemobs.powers.scripts.ScriptAction;
+import com.magmaguy.elitemobs.powers.specialpowers.ShieldWallSupport;
 import com.magmaguy.elitemobs.utils.GameClock;
 import com.magmaguy.elitemobs.utils.shapes.RotatingRay;
 import com.magmaguy.elitemobs.utils.shapes.StaticRay;
@@ -33,21 +36,113 @@ import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.Vector;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
-import com.magmaguy.shaded.luaj.vm2.Varargs;
-import com.magmaguy.shaded.luaj.vm2.lib.VarArgFunction;
+import org.bukkit.util.BoundingBox;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.Varargs;
+import com.magmaguy.magmacore.shaded.luaj.vm2.lib.VarArgFunction;
 
 import java.util.*;
+import java.util.function.BiPredicate;
 
 final class LuaPowerSupport {
+    private static final double MAX_LOCAL_QUERY_HALF_EXTENT = 128;
 
     private final ScriptDefinition definition;
     private final EliteEntity eliteEntity;
+    private final BiPredicate<Player, Location> matchMovement;
+    // Death phase: the boss died and only its surviving scheduled tasks still run.
+    private boolean deathPhase = false;
+    private boolean shutdownCleanup;
+    private Location deathLocation = null;
+    private LivingEntity deathBody = null;
+    private DeathState deathState = null;
 
-    LuaPowerSupport(ScriptDefinition definition, EliteEntity eliteEntity) {
+    /**
+     * What the boss was when it died. A regional boss respawns as the same EliteEntity, so during the
+     * death phase the boss table reads this instead of the live entity, which may be its next life.
+     */
+    record DeathState(String name, double maximumHealth, int level, int damagerCount, Set<String> tags,
+                      boolean shieldWallActive) {
+        static DeathState of(EliteEntity eliteEntity) {
+            return new DeathState(eliteEntity.getName(), eliteEntity.getMaxHealth(), eliteEntity.getLevel(),
+                    eliteEntity.getDamagers().size(), Collections.unmodifiableSet(new HashSet<>(eliteEntity.getTags())),
+                    ShieldWallSupport.isActive(eliteEntity));
+        }
+    }
+
+    LuaPowerSupport(ScriptDefinition definition, EliteEntity eliteEntity,
+                    BiPredicate<Player, Location> matchMovement) {
+        this.matchMovement = matchMovement;
         this.definition = definition;
         this.eliteEntity = eliteEntity;
+    }
+
+    void beginShutdownCleanup() {
+        shutdownCleanup = true;
+    }
+
+    /**
+     * A shutdown hook may undo its terrain and remove existing visuals, but no clock remains to
+     * clean up new spawns or temporary blocks. Guard saved function references as well as fresh ones.
+     */
+    void guardShutdownCalls(LuaTable table, String... names) {
+        if (!definition.supportsHook(ScriptableBoss.ON_REMOVE)) return;
+        for (String name : names) {
+            LuaValue operation = table.get(name);
+            if (!operation.isfunction()) continue;
+            table.set(name, new VarArgFunction() {
+                @Override
+                public Varargs invoke(Varargs args) {
+                    return shutdownCleanup ? LuaValue.NIL : operation.invoke(args);
+                }
+            });
+        }
+    }
+
+    /** From now on the boss has no body, stays where it died and reads as it was then. */
+    void enterDeathPhase(Location deathLocation, LivingEntity deathBody, DeathState deathState) {
+        this.deathPhase = true;
+        this.deathLocation = deathLocation == null ? null : deathLocation.clone();
+        this.deathBody = deathBody;
+        this.deathState = deathState;
+    }
+
+    /** Drops the dead body reference once the runtime has shut down. */
+    void releaseDeathBody() {
+        deathBody = null;
+    }
+
+    boolean isDeathPhase() {
+        return deathPhase;
+    }
+
+    /** The boss as it was when it died, or null while it is alive. */
+    DeathState deathState() {
+        return deathPhase ? deathState : null;
+    }
+
+    /** The body the boss died in, kept only so its table keeps its shape; never act on it. */
+    LivingEntity deathBody() {
+        return deathBody;
+    }
+
+    /** The boss's location: where it died during the death phase, its current location otherwise. */
+    Location bossLocation() {
+        if (deathPhase) return deathLocation == null ? null : deathLocation.clone();
+        return eliteEntity.getLocation();
+    }
+
+    /** The boss's living body, or null during the death phase. */
+    LivingEntity bossBody() {
+        return deathPhase ? null : eliteEntity.getLivingEntity();
+    }
+
+    /** Whether the entity is the boss's own body, alive or, during the death phase, dead. */
+    boolean isBossBody(Entity entity) {
+        if (entity == null) return false;
+        LivingEntity body = deathPhase ? deathBody : eliteEntity.getLivingEntity();
+        return body != null && entity.getUniqueId().equals(body.getUniqueId());
     }
 
     LuaTable toLocationTable(Location location) {
@@ -77,13 +172,14 @@ final class LuaPowerSupport {
     }
 
     Location toLocation(LuaValue value) {
-        if (value == null || value.isnil()) return eliteEntity.getLocation();
-        if (!value.istable()) return eliteEntity.getLocation();
+        if (value == null || value.isnil()) return bossLocation();
+        if (!value.istable()) return bossLocation();
         LuaTable table = value.checktable();
         if (table.get("current_location").istable()) {
             table = table.get("current_location").checktable();
         }
-        World world = eliteEntity.getLocation() == null ? null : eliteEntity.getLocation().getWorld();
+        Location bossLocation = bossLocation();
+        World world = bossLocation == null ? null : bossLocation.getWorld();
         if (table.get("world").isstring()) {
             world = Bukkit.getWorld(table.get("world").tojstring());
         }
@@ -95,6 +191,28 @@ final class LuaPowerSupport {
                 table.get("z").optdouble(0),
                 (float) table.get("yaw").optdouble(0),
                 (float) table.get("pitch").optdouble(0));
+    }
+
+    /** Unlike legacy location arguments, a malformed match destination must never default to the boss. */
+    boolean teleportInMatch(Player player, Varargs args) {
+        if (!args.arg1().istable()) return false;
+        LuaTable position = args.arg1().checktable();
+        if (position.get("current_location").istable()) position = position.get("current_location").checktable();
+        if (!position.get("x").isnumber() || !position.get("y").isnumber() || !position.get("z").isnumber())
+            return false;
+        Location destination = toLocation(position);
+        if (destination == null) return false;
+        destination.setYaw((float) args.optdouble(2, destination.getYaw()));
+        double pitch = args.optdouble(3, destination.getPitch());
+        if (!Double.isFinite(pitch)) return false;
+        destination.setPitch((float) Math.max(-90, Math.min(90, pitch)));
+        return matchMovement.test(player, destination);
+    }
+
+    boolean faceInMatch(Player player, Vector direction) {
+        if (direction == null || !Double.isFinite(direction.lengthSquared()) || direction.lengthSquared() == 0)
+            return false;
+        return matchMovement.test(player, player.getLocation().setDirection(direction));
     }
 
     LuaTable toVectorTable(Vector vector) {
@@ -145,12 +263,28 @@ final class LuaPowerSupport {
 
     void spawnParticle(Location location, String particleKey, int count) {
         if (location == null || location.getWorld() == null) return;
+        ParticleNames.Resolved resolved = parseParticle(particleKey);
+        if (resolved == null) return;
+        Particle particle = resolved.particle();
         try {
-            Particle particle = Particle.valueOf(particleKey.toUpperCase(Locale.ROOT));
-            location.getWorld().spawnParticle(particle, location, count);
+            if (particle.getDataType() == Color.class)
+                location.getWorld().spawnParticle(particle, location, count, Color.WHITE);
+            else location.getWorld().spawnParticle(particle, location, count, resolved.data());
         } catch (Exception exception) {
-            Logger.warn("Unknown particle " + particleKey + " in Lua power " + definition.getFileName() + ".");
+            warnUnspawnable(particleKey, exception);
         }
+    }
+
+    private ParticleNames.Resolved parseParticle(String particleKey) {
+        ParticleNames.Resolved resolved = ParticleNames.resolve(particleKey);
+        if (resolved == null)
+            Logger.warn("Unknown particle " + particleKey + " in Lua power " + definition.getFileName() + ".");
+        return resolved;
+    }
+
+    private void warnUnspawnable(String particleKey, Exception exception) {
+        Logger.warn("Particle " + particleKey + " could not be spawned in Lua power " + definition.getFileName()
+                + ": " + exception.getMessage());
     }
 
     void spawnParticle(Location location, LuaValue particleValue, int fallbackCount) {
@@ -166,8 +300,10 @@ final class LuaPowerSupport {
         if (particleKey.isEmpty()) {
             return;
         }
+        ParticleNames.Resolved resolved = parseParticle(particleKey);
+        if (resolved == null) return;
+        Particle particle = resolved.particle();
         try {
-            Particle particle = Particle.valueOf(particleKey.toUpperCase(Locale.ROOT));
             int amount = table.get("amount").optint(fallbackCount);
             double x = table.get("x").optdouble(0);
             double y = table.get("y").optdouble(0);
@@ -193,16 +329,23 @@ final class LuaPowerSupport {
                                         table.get("toGreen").optint(table.get("to_green").optint(255)),
                                         table.get("toBlue").optint(table.get("to_blue").optint(255))),
                                 1));
+            } else if (particle.getDataType() == Color.class) {
+                // FLASH and the other tinted particles take a colour since 1.21.9; without one Bukkit refuses them.
+                location.getWorld().spawnParticle(particle, location, amount, x, y, z, speed,
+                        Color.fromRGB(
+                                table.get("red").optint(255),
+                                table.get("green").optint(255),
+                                table.get("blue").optint(255)));
             } else {
-                location.getWorld().spawnParticle(particle, location, amount, x, y, z, speed);
+                location.getWorld().spawnParticle(particle, location, amount, x, y, z, speed, resolved.data());
             }
         } catch (Exception exception) {
-            Logger.warn("Unknown particle " + particleKey + " in Lua power " + definition.getFileName() + ".");
+            warnUnspawnable(particleKey, exception);
         }
     }
 
     void applyPotionEffect(LivingEntity livingEntity, String effectKey, int duration, int amplifier) {
-        if (livingEntity == null || !livingEntity.isValid()) {
+        if (!InstanceEffectPolicy.canAffect(eliteEntity, livingEntity)) {
             return;
         }
         PotionEffectType potionEffectType = PotionEffectType.getByName(effectKey.toUpperCase(Locale.ROOT));
@@ -248,6 +391,65 @@ final class LuaPowerSupport {
         };
     }
 
+    Collection<LivingEntity> filterEntities(World world, Shape shape, String filter) {
+        return filterEntities(world, shape.getEntityQueryBounds(), filter);
+    }
+
+    /** Candidates for point queries; callers retain their exact distance or box predicate. */
+    Collection<LivingEntity> filterEntities(Location center, double halfX, double halfY, double halfZ, String filter) {
+        World world = center.getWorld();
+        if (world == null) return Collections.emptyList();
+        // Keep broad or unbounded requests on the existing world query instead of walking huge section ranges.
+        if (!Double.isFinite(halfX) || !Double.isFinite(halfY) || !Double.isFinite(halfZ)
+                || halfX < 0 || halfY < 0 || halfZ < 0
+                || halfX > MAX_LOCAL_QUERY_HALF_EXTENT || halfY > MAX_LOCAL_QUERY_HALF_EXTENT
+                || halfZ > MAX_LOCAL_QUERY_HALF_EXTENT) {
+            return filterEntities(world, filter);
+        }
+        double minX = center.getX() - halfX;
+        double minY = center.getY() - halfY;
+        double minZ = center.getZ() - halfZ;
+        double maxX = center.getX() + halfX;
+        double maxY = center.getY() + halfY;
+        double maxZ = center.getZ() + halfZ;
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return filterEntities(world, filter);
+        }
+        return filterEntities(world, new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ), filter);
+    }
+
+    private Collection<LivingEntity> filterEntities(World world, BoundingBox bounds, String filter) {
+        if (world == null) return Collections.emptyList();
+        if (bounds == null || bounds.getWidthX() > MAX_LOCAL_QUERY_HALF_EXTENT * 2
+                || bounds.getHeight() > MAX_LOCAL_QUERY_HALF_EXTENT * 2
+                || bounds.getWidthZ() > MAX_LOCAL_QUERY_HALF_EXTENT * 2) {
+            return filterEntities(world, filter);
+        }
+        double minX = Math.nextDown(bounds.getMinX());
+        double minY = Math.nextDown(bounds.getMinY());
+        double minZ = Math.nextDown(bounds.getMinZ());
+        double maxX = Math.nextUp(bounds.getMaxX());
+        double maxY = Math.nextUp(bounds.getMaxY());
+        double maxZ = Math.nextUp(bounds.getMaxZ());
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return filterEntities(world, filter);
+        }
+        // Native overlap is strict, while point and shape predicates can accept a touching boundary.
+        BoundingBox queryBounds = new BoundingBox(minX, minY, minZ, maxX, maxY, maxZ);
+        String normalizedFilter = filter.toLowerCase(Locale.ROOT);
+        return world.getNearbyEntities(queryBounds, entity -> entity instanceof LivingEntity).stream()
+                .map(entity -> (LivingEntity) entity)
+                .filter(entity -> switch (normalizedFilter) {
+                    case "player", "players" -> entity instanceof Player;
+                    case "elite", "elites" -> EntityTracker.getEliteMobEntity(entity) != null;
+                    case "mob", "mobs" -> !(entity instanceof Player);
+                    default -> true;
+                })
+                .toList();
+    }
+
     void applyVectorOptions(Vector vector, LuaTable options) {
         if (options.get("normalize").optboolean(false) && vector.lengthSquared() > 0) {
             vector.normalize();
@@ -274,32 +476,7 @@ final class LuaPowerSupport {
         }
     }
 
-    void applyInvulnerable(LivingEntity livingEntity, boolean invulnerable, int duration) {
-        livingEntity.setInvulnerable(invulnerable);
-        if (livingEntity instanceof Player player) {
-            if (invulnerable) {
-                ScriptAction.getInvulnerablePlayers().add(player.getUniqueId());
-            } else {
-                ScriptAction.getInvulnerablePlayers().remove(player.getUniqueId());
-            }
-        }
-        if (duration > 0) {
-            UUID uuid = livingEntity.getUniqueId();
-            GameClock.scheduleLater(duration, () -> {
-                if (!livingEntity.isValid()) {
-                    return;
-                }
-                livingEntity.setInvulnerable(!invulnerable);
-                if (livingEntity instanceof Player) {
-                    if (invulnerable) {
-                        ScriptAction.getInvulnerablePlayers().remove(uuid);
-                    } else {
-                        ScriptAction.getInvulnerablePlayers().add(uuid);
-                    }
-                }
-            });
-        }
-    }
+
 
     void applyTag(LivingEntity livingEntity, String tag, boolean add) {
         EliteEntity targetElite = EntityTracker.getEliteMobEntity(livingEntity);
@@ -367,6 +544,20 @@ final class LuaPowerSupport {
         return firework;
     }
 
+    /**
+     * The splash potion entity type. Spigot 1.21.5 and newer refuse to spawn the abstract {@link ThrownPotion} and
+     * need {@code SPLASH_POTION}; older servers only know {@code POTION}.
+     */
+    private static final org.bukkit.entity.EntityType SPLASH_POTION_TYPE = splashPotionType();
+
+    private static org.bukkit.entity.EntityType splashPotionType() {
+        try {
+            return org.bukkit.entity.EntityType.valueOf("SPLASH_POTION");
+        } catch (IllegalArgumentException olderServer) {
+            return org.bukkit.entity.EntityType.valueOf("POTION");
+        }
+    }
+
     ThrownPotion spawnSplashPotion(Location location, LuaTable spec) {
         if (location == null || location.getWorld() == null) {
             return null;
@@ -408,7 +599,7 @@ final class LuaPowerSupport {
 
         itemStack.setItemMeta(potionMeta);
 
-        ThrownPotion thrownPotion = location.getWorld().spawn(location, ThrownPotion.class);
+        ThrownPotion thrownPotion = (ThrownPotion) location.getWorld().spawn(location, SPLASH_POTION_TYPE.getEntityClass());
         thrownPotion.setItem(itemStack);
 
         Vector velocity = toVector(spec.get("velocity"));
@@ -426,7 +617,8 @@ final class LuaPowerSupport {
     }
 
     void generateFakeExplosion(List<Location> blockLocations, Location explosionSourceLocation) {
-        if (eliteEntity.getLivingEntity() == null || blockLocations == null || blockLocations.isEmpty()) {
+        LivingEntity body = bossBody();
+        if (body == null || blockLocations == null || blockLocations.isEmpty()) {
             return;
         }
         List<Block> blocks = new ArrayList<>();
@@ -437,14 +629,7 @@ final class LuaPowerSupport {
             blocks.add(blockLocation.getBlock());
         }
         PowersConfigFields powersConfigFields = PowersConfig.getPower(definition.getFileName());
-        Explosion.generateFakeExplosion(blocks, eliteEntity.getLivingEntity(), powersConfigFields, explosionSourceLocation);
-    }
-
-    ProjectileDamage.FakeProjectile spawnGoldNuggetProjectile(Location location, Vector velocity) {
-        if (location == null || velocity == null) {
-            return null;
-        }
-        return ProjectileDamage.createGoldNuggetProjectile(location, velocity);
+        Explosion.generateFakeExplosion(blocks, body, powersConfigFields, explosionSourceLocation);
     }
 
     void runGoldNuggetDamage(List<ProjectileDamage.FakeProjectile> projectiles) {
@@ -468,7 +653,7 @@ final class LuaPowerSupport {
             if (player.hasMetadata("NPC") || !PlayerData.isInMemory(player.getUniqueId())) {
                 continue;
             }
-            if (eliteEntity.getDamagers().get(player) / eliteEntity.getMaxHealth() <= 0.1) {
+            if (eliteEntity.getDamagers().get(player) / eliteEntity.getEncounterMaxHealth() <= 0.1) {
                 continue;
             }
             int rewardLevel = ScaledCombatRewardResolver.getRewardLevel(eliteEntity, player);
@@ -638,12 +823,13 @@ final class LuaPowerSupport {
     }
 
     Shape createShape(LuaValue zoneDefinition) {
-        if (!zoneDefinition.istable() || eliteEntity.getLocation() == null) return null;
+        Location bossLocation = bossLocation();
+        if (!zoneDefinition.istable() || bossLocation == null) return null;
         LuaTable table = zoneDefinition.checktable();
         String kind = getString(table, "kind", "type");
         Location center = resolveLocation(table.get("origin"));
         if (center == null) {
-            center = eliteEntity.getLocation();
+            center = bossLocation;
         }
         Location destination = resolveLocation(table.get("destination"));
         if (destination == null && center != null) {

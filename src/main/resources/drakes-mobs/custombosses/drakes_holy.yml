@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: IRON_GOLEM
+name: "$bossLevel &e&lCentinela Sagrado"
+level: dynamic
+healthMultiplier: 4.0
+damageMultiplier: 1.3
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_blinding.lua
+- attack_push.yml
+- invulnerability_arrow.yml

@@ -1,13 +1,16 @@
 package com.magmaguy.elitemobs.config.custombosses;
 
+
 import com.magmaguy.elitemobs.config.ConfigurationEngine;
 import com.magmaguy.elitemobs.config.CustomConfigFields;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.items.customloottable.CustomLootTable;
 import com.magmaguy.elitemobs.mobconstructor.BossType;
 import com.magmaguy.elitemobs.mobconstructor.mobdata.aggressivemobs.EliteMobProperties;
+import com.magmaguy.elitemobs.pathfinding.patrol.PatrolRoute;
 import com.magmaguy.elitemobs.powers.scripts.caching.EliteScriptBlueprint;
 import com.magmaguy.elitemobs.powers.scripts.loading.ScriptValueNormalizer;
+import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.thirdparty.custommodels.CustomModel;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Logger;
@@ -19,6 +22,11 @@ import org.bukkit.entity.EntityType;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import org.bukkit.Bukkit;
+import com.magmaguy.elitemobs.MetadataHandler;
 
 public class CustomBossesConfigFields extends CustomConfigFields {
 
@@ -29,6 +37,9 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private EntityType entityType = EntityType.ZOMBIE;
+    @Getter
+    @Setter
+    private String behavior;
     @Setter
     private String name = "Default Name";
     @Setter
@@ -42,6 +53,10 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private double damageMultiplier = 1;
+    /** A witch's fixed four-point heal can undo several hits against low-level elites. */
+    @Getter
+    @Setter
+    private boolean preventWitchSelfHealing = true;
     @Getter
     @Setter
     private boolean frozen = false;
@@ -90,6 +105,9 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private String spawnMessage = null;
+    /** The file sets spawnMessage to blank text: the boss spawns without a chat line or a click-to-track link. */
+    @Getter
+    private boolean silentSpawn = false;
     @Getter
     @Setter
     private String deathMessage = null;
@@ -126,7 +144,6 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private String customModel = null;
-    private boolean customModelExists = false;
     /**
      * Announcement priority:
      * 0 - no messages
@@ -182,16 +199,84 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private boolean normalizedCombat = false;
+    // Omission lets an event choose its combat default without changing this shared boss definition.
     @Getter
-    @Setter
-    private boolean scaledCombat = false;
+    private Boolean scaledCombatOverride;
+
+    public boolean isScaledCombat() {
+        return Boolean.TRUE.equals(scaledCombatOverride);
+    }
+
+    public void setScaledCombat(boolean scaledCombat) {
+        this.scaledCombatOverride = scaledCombat;
+    }
     @Getter
     @Setter
     private Double movementSpeedAttribute = null;
-    //this saves files for regional boss respawn cooldowns
-    @Getter
-    @Setter
-    private boolean filesOutOfSync = false;
+    // Only a successful write acknowledges the captured regional revision.
+    private final AtomicLong regionalRevision = new AtomicLong();
+    private volatile long savedRegionalRevision;
+    private volatile long queuedRegionalRevision = -1;
+    private final AtomicReference<RegionalSave> pendingRegionalSave = new AtomicReference<>();
+    private final AtomicBoolean regionalSaveScheduled = new AtomicBoolean();
+
+    public boolean isFilesOutOfSync() {
+        return regionalRevision.get() != savedRegionalRevision;
+    }
+
+    public void setFilesOutOfSync(boolean dirty) {
+        if (dirty) regionalRevision.incrementAndGet();
+        else throw new IllegalArgumentException("Regional state is acknowledged only after successful persistence");
+    }
+
+    /** Main-thread snapshot admission; the worker never reads Bukkit configuration or actors. */
+    public void saveRegionalSpawnLocations(List<String> locations, boolean flush) {
+        long revision = regionalRevision.get();
+        if (!flush && regionalSaveScheduled.get() && queuedRegionalRevision == revision) return;
+        getWritableFileConfiguration().set("spawnLocations", locations);
+        spawnLocations = List.copyOf(locations);
+        pendingRegionalSave.set(new RegionalSave(revision, getWritableFileConfiguration().saveToString()));
+        queuedRegionalRevision = revision;
+        if (flush) {
+            writePendingRegionalSave();
+        } else if (regionalSaveScheduled.compareAndSet(false, true)) {
+            try {
+                Bukkit.getScheduler().runTaskAsynchronously(MetadataHandler.PLUGIN, () -> {
+                    try {
+                        writePendingRegionalSave();
+                    } catch (RuntimeException failure) {
+                        Logger.warn("Failed to save regional state for " + filename + ": " + failure.getMessage());
+                    } finally {
+                        regionalSaveScheduled.set(false);
+                    }
+                });
+            } catch (RuntimeException | Error failure) {
+                regionalSaveScheduled.set(false);
+                throw failure;
+            }
+        }
+    }
+
+    private synchronized void writePendingRegionalSave() {
+        RegionalSave snapshot;
+        while ((snapshot = pendingRegionalSave.getAndSet(null)) != null) {
+            try {
+                ConfigurationEngine.fileSaverSerialized(snapshot.yaml(), file);
+                savedRegionalRevision = snapshot.revision();
+            } catch (RuntimeException | Error failure) {
+                // Keep either this failed snapshot or a newer admitted one for the next attempt.
+                pendingRegionalSave.compareAndSet(null, snapshot);
+                throw failure;
+            }
+        }
+    }
+
+    /** Call under this configuration's monitor before a synchronous edit of the same file. */
+    public synchronized void discardQueuedRegionalSave() {
+        pendingRegionalSave.set(null);
+    }
+
+    private record RegionalSave(long revision, String yaml) {}
     @Getter
     private List<String> onSpawnBlockStates = new ArrayList<>(), onRemoveBlockStates = new ArrayList<>();
     @Getter
@@ -223,7 +308,15 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     private String onKillMessage;
     @Getter
+    @Setter
     private BossType bossType = BossType.NORMAL;
+    @Getter
+    @Setter
+    private boolean classLoot;
+    @Getter
+    private String classLootDifficulty = "AUTO";
+    @Getter
+    private String classLootRank = "AUTO";
     @Getter
     private double scale = 1D;
     @Getter
@@ -235,9 +328,15 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     @Getter
     @Setter
     private boolean alwaysShowName = false;
+    /** True or false forces this boss's health boss bar on or off; null keeps the health multiplier rule. */
+    @Getter
+    @Setter
+    private Boolean showBossBar = null;
     @Getter
     @Setter
     private List<String> spawnLocations = new ArrayList<>();
+    @Getter
+    private PatrolRoute patrolRoute;
 
     /**
      * Creates a new default pre-made Custom Boss. The boss is further customized through a builder pattern.
@@ -290,9 +389,8 @@ public class CustomBossesConfigFields extends CustomConfigFields {
     }
 
     public void runtimeSetLeashRadius(double leashRadius) {
+        persistValue("leashRadius", leashRadius);
         this.leashRadius = leashRadius;
-        this.fileConfiguration.set("leashRadius", leashRadius);
-        ConfigurationEngine.fileSaverCustomValues(fileConfiguration, file);
     }
 
     public double getDamageModifier(Material material) {
@@ -312,42 +410,52 @@ public class CustomBossesConfigFields extends CustomConfigFields {
         }
     }
 
-    public void setOnSpawnBlockStates(List<String> onSpawnBlockStates) {
-        this.onSpawnBlockStates = onSpawnBlockStates;
-        fileConfiguration.set("onSpawnBlockStates", onSpawnBlockStates);
-        try {
-            fileConfiguration.save(file);
-        } catch (Exception ex) {
-            Logger.warn("Failed to save on spawn block states!", true);
-        }
+    public void setOnSpawnBlockStates(List<String> values) {
+        List<String> snapshot = List.copyOf(values);
+        persistValue("onSpawnBlockStates", snapshot);
+        onSpawnBlockStates = snapshot;
     }
 
-    public void setOnRemoveBlockStates(List<String> onRemoveBlockStates) {
-        this.onRemoveBlockStates = onRemoveBlockStates;
-        fileConfiguration.set("onRemoveBlockStates", onRemoveBlockStates);
+    public void setOnRemoveBlockStates(List<String> values) {
+        List<String> snapshot = List.copyOf(values);
+        persistValue("onRemoveBlockStates", snapshot);
+        onRemoveBlockStates = snapshot;
+    }
+
+    private synchronized void persistValue(String key, Object value) {
+        var writable = getWritableFileConfiguration();
+        Object previous = writable.get(key);
+        discardQueuedRegionalSave();
+        writable.set(key, value);
         try {
-            fileConfiguration.save(file);
-        } catch (Exception ex) {
-            Logger.warn("Failed to save on remove block states!", true);
+            ConfigurationEngine.fileSaverSerialized(writable.saveToString(), file);
+        } catch (RuntimeException | Error failure) {
+            writable.set(key, previous);
+            throw failure;
         }
     }
 
     @Override
     public void processConfigFields() {
         this.isEnabled = processBoolean("isEnabled", isEnabled, true, true);
-        this.entityType = processEnum("entityType", entityType, EntityType.ZOMBIE, EntityType.class, true);
-        if (entityType == null) entityType = EntityType.ZOMBIE;
+        boolean configuredEntityType = configHas("entityType");
+        this.entityType = processEnum("entityType", entityType,
+                configuredEntityType ? null : EntityType.ZOMBIE, EntityType.class, true);
+        if (entityType == null && !configuredEntityType) entityType = EntityType.ZOMBIE;
         if (EliteMobProperties.getPluginData(entityType) == null) {
-            Logger.warn("Failed to get plugin data for entity type " + entityType.toString() + " in file " + filename + " ! Defaulting to zombie.");
-            entityType = EntityType.ZOMBIE;
+            Logger.warn("Disabling custom boss " + filename + ": entityType " + entityType + " is not a spawnable creature.");
+            isEnabled = false;
+            return;
         }
+        this.behavior = processString("behavior", behavior, null, false);
         this.instanced = processBoolean("instanced", instanced, false, false);
-        this.name = translatable(filename, "name", processString("name", name, "Default Name", true));
+        this.name = translatableText(filename, "name", processString("name", name, "Default Name", true));
         //Levels are strings because "dynamic" is a valid value
         this.level = processString("level", level, "dynamic", true);
         this.isPersistent = processBoolean("isPersistent", isPersistent, false, false);
         this.healthMultiplier = processDouble("healthMultiplier", healthMultiplier, 1D, false);
         this.damageMultiplier = processDouble("damageMultiplier", damageMultiplier, 1D, false);
+        this.preventWitchSelfHealing = processBoolean("preventWitchSelfHealing", preventWitchSelfHealing, true, false);
         this.baby = processBoolean("isBaby", baby, false, false);
         this.dropsEliteMobsLoot = processBoolean("dropsEliteMobsLoot", dropsEliteMobsLoot, true, false);
         this.dropsVanillaLoot = processBoolean("dropsVanillaLoot", dropsVanillaLoot, true, false);
@@ -359,27 +467,30 @@ public class CustomBossesConfigFields extends CustomConfigFields {
         this.onSpawnCommands = processStringList("onSpawnCommands", onSpawnCommands, new ArrayList<>(), false);
         this.onCombatEnterCommands = processStringList("onCombatEnterCommands", onCombatEnterCommands, new ArrayList<>(), false);
         this.onCombatLeaveCommands = processStringList("onCombatLeaveCommands", onCombatLeaveCommands, new ArrayList<>(), false);
-        this.deathMessages = translatable(filename, "deathMessages", processStringList("deathMessages", deathMessages, new ArrayList<>(), false));
+        this.deathMessages = translatableText(filename, "deathMessages", processStringList("deathMessages", deathMessages, new ArrayList<>(), false));
         this.uniqueLootList = processList("uniqueLootList", uniqueLootList, new ArrayList<>(), false);
         this.customLootTable = new CustomLootTable(this);
 
         //this can't be converted directly to an enum list because there are some special string features in here
         this.powers = processList("powers", powers, null, false);
-        this.onDamageMessages = translatable(filename, "onDamageMessages", processStringList("onDamageMessages", onDamageMessages, new ArrayList<>(), false));
-        this.onDamagedMessages = translatable(filename, "onDamagedMessages", processStringList("onDamagedMessages", onDamagedMessages, new ArrayList<>(), false));
+        this.onDamageMessages = translatableText(filename, "onDamageMessages", processStringList("onDamageMessages", onDamageMessages, new ArrayList<>(), false));
+        this.onDamagedMessages = translatableText(filename, "onDamagedMessages", processStringList("onDamagedMessages", onDamagedMessages, new ArrayList<>(), false));
         this.trails = processStringList("trails", trails, new ArrayList<>(), false);
         this.phases = processStringList("phases", phases, new ArrayList<>(), false);
         this.phaseSpawnLocation = processString("phaseSpawnLocation", phaseSpawnLocation, null, false);
-        this.locationMessage = translatable(filename, "locationMessage", processString("locationMessage", locationMessage, null, false));
+        this.locationMessage = translatableText(filename, "locationMessage", processString("locationMessage", locationMessage, null, false));
         this.mountedEntity = processString("mountedEntity", mountedEntity, null, false);
         if (mountedEntity != null && mountedEntity.equals(filename)) {
             Logger.warn("Custom Boss " + filename + " has itself for a mount. This makes an infinite loop of the boss mounting itself. The boss mount will not be used for safety reasons.");
             this.mountedEntity = null;
         }
         this.customModelMountPointID = processString("customModelMountPointID", customModelMountPointID, null, false);
-        this.spawnMessage = translatable(filename, "spawnMessage", processString("spawnMessage", spawnMessage, null, false));
-        this.deathMessage = translatable(filename, "deathMessage", processString("deathMessage", deathMessage, null, false));
-        this.escapeMessage = translatable(filename, "escapeMessage", processString("escapeMessage", escapeMessage, null, false));
+        String rawSpawnMessage = processString("spawnMessage", spawnMessage, null, false);
+        // A missing spawnMessage also converts to "", so only the raw entry tells an explicitly blank one apart.
+        this.silentSpawn = rawSpawnMessage != null && rawSpawnMessage.isBlank();
+        this.spawnMessage = translatableText(filename, "spawnMessage", rawSpawnMessage);
+        this.deathMessage = translatableText(filename, "deathMessage", processString("deathMessage", deathMessage, null, false));
+        this.escapeMessage = translatableText(filename, "escapeMessage", processString("escapeMessage", escapeMessage, null, false));
         this.disguise = processString("disguise", disguise, null, false);
         this.customDisguiseData = processString("customDisguiseData", customDisguiseData, null, false);
         this.customModel = processString("customModel", customModel, null, false);
@@ -396,6 +507,10 @@ public class CustomBossesConfigFields extends CustomConfigFields {
         this.mainHand = processItemStack("mainHand", mainHand, null, false);
         this.offHand = processItemStack("offHand", offHand, null, false);
         this.regionalBoss = processBoolean("isRegionalBoss", regionalBoss, false, false);
+        // Quest tracking falls back to these authored points when no copy of the boss is loaded, which is the usual
+        // state of an instanced boss far from the player. Value and default are the same list, so a file without
+        // the key does not get one written into it.
+        this.spawnLocations = processStringList("spawnLocations", spawnLocations, spawnLocations, false);
         this.onSpawnBlockStates = processStringList("onSpawnBlockStates", onSpawnBlockStates, new ArrayList<>(), false);
         this.onRemoveBlockStates = processStringList("onRemoveBlockStates", onRemoveBlockStates, new ArrayList<>(), false);
 
@@ -407,7 +522,8 @@ public class CustomBossesConfigFields extends CustomConfigFields {
         else
             this.normalizedCombat = processBoolean("normalizedCombat", normalizedCombat, false, false);
 
-        this.scaledCombat = processBoolean("scaledCombat", scaledCombat, false, false);
+        if (configHas("scaledCombat") || scaledCombatOverride != null)
+            scaledCombatOverride = processBoolean("scaledCombat", isScaledCombat(), false, false);
 
         this.movementSpeedAttribute = processDouble("movementSpeedAttribute", movementSpeedAttribute, null, false);
 
@@ -429,9 +545,10 @@ public class CustomBossesConfigFields extends CustomConfigFields {
         this.slimeSize = processInt("slimeSize", slimeSize, 4, false);
         this.neutral = processBoolean("neutral", neutral, false, false);
 
-        this.onKillMessage = ConfigurationEngine.setString(
+        ConfigurationEngine.setString(
                 List.of("Sets the message that is shown when a boss is killed", "Placeholders:", "$player - display name of the player (with prefix/suffix)", "$playerName - plain username of the player (no prefix/suffix)"),
-                file, fileConfiguration, "onKillMessage", null, true);
+                file, fileConfiguration, "onKillMessage", null, false);
+        this.onKillMessage = translatableText(filename, "onKillMessage", fileConfiguration.getString("onKillMessage"));
 
         String bossTypeString = ConfigurationEngine.setString(file, fileConfiguration, "bossType", "NORMAL", false);
         try {
@@ -440,15 +557,37 @@ public class CustomBossesConfigFields extends CustomConfigFields {
             Logger.warn("Boss type for boss " + filename + " is not a valid boss type!");
         }
 
+        classLoot = processBoolean("classLoot", bossType != BossType.REINFORCEMENT, false, false);
+        classLootDifficulty = processString("classLootDifficulty", "AUTO", "AUTO", false).toUpperCase(Locale.ROOT);
+        classLootRank = processString("classLootRank", "AUTO", "AUTO", false).toUpperCase(Locale.ROOT);
+        if (!Set.of("AUTO", "NORMAL", "HARD", "MYTHIC").contains(classLootDifficulty)) {
+            Logger.warn("Invalid classLootDifficulty in " + filename + "; using AUTO.");
+            classLootDifficulty = "AUTO";
+        }
+        if (!Set.of("AUTO", "TRASH", "MINIBOSS", "BOSS").contains(classLootRank)) {
+            Logger.warn("Invalid classLootRank in " + filename + "; using AUTO.");
+            classLootRank = "AUTO";
+        }
+
         this.scale = processDouble("scale", scale, 1, false);
         this.silent = processBoolean("silent", silent, false, false);
         this.ai = processBoolean("ai", ai, true, false);
         this.alwaysShowName = processBoolean("alwaysShowName", alwaysShowName, false, false);
+        // Unset keeps MobCombatSettings' health multiplier rule, so the field is only read, never written.
+        if (fileConfiguration.isBoolean("showBossBar")) this.showBossBar = fileConfiguration.getBoolean("showBossBar");
+        else if (fileConfiguration.contains("showBossBar"))
+            Logger.warn("showBossBar in " + filename + " must be true or false; using the health multiplier rule.");
+        try {
+            this.patrolRoute = PatrolRoute.parse(fileConfiguration);
+        } catch (IllegalArgumentException exception) {
+            this.patrolRoute = null;
+            Logger.warn("Invalid patrol in " + filename + ": " + exception.getMessage());
+        }
     }
 
     public boolean isCustomModelExists() {
         if (CustomModel.customModelsEnabled() && CustomModel.modelExists(customModel))
-            return customModelExists = true;
+            return true;
         return false;
     }
 
@@ -525,11 +664,23 @@ public class CustomBossesConfigFields extends CustomConfigFields {
                 "&e&l---------------------------------------------"));
     }
 
-    public void saveFile() {
+    public synchronized void saveFile() {
+        discardQueuedRegionalSave();
+        ConfigurationEngine.fileSaverSerialized(getWritableFileConfiguration().saveToString(), file);
+    }
+
+    public void setPatrolRoute(PatrolRoute route) {
+        patrolRoute = route;
+    }
+
+    public boolean reloadPatrolRoute() {
         try {
-            fileConfiguration.save(file);
-        } catch (Exception ex) {
-            Logger.warn("Failed to save boss file " + filename + "!");
+            patrolRoute = PatrolRoute.parse(getWritableFileConfiguration());
+            return patrolRoute != null;
+        } catch (IllegalArgumentException exception) {
+            patrolRoute = null;
+            Logger.warn("Invalid patrol in " + filename + ": " + exception.getMessage());
+            return false;
         }
     }
 

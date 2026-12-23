@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: WARDEN
+name: "$bossLevel &5&lTifon, Padre de los Monstruos"
+level: dynamic
+healthMultiplier: 7.0
+damageMultiplier: 1.85
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_gravity.lua
+- attack_push.yml
+- invulnerability_fire.yml

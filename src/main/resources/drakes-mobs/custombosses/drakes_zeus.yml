@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: EVOKER
+name: "$bossLevel &e&lZeus, Senor del Rayo"
+level: dynamic
+healthMultiplier: 6.0
+damageMultiplier: 1.7
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_lightning.yml
+- attack_push.yml
+- invulnerability_fire.yml

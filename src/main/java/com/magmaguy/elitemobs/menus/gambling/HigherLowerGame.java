@@ -44,7 +44,6 @@ public class HigherLowerGame {
     private static final int MAX_STREAK = 12;
 
     // Card values (2-14, where 11=J, 12=Q, 13=K, 14=A)
-    private static final String[] CARD_NAMES = {"", "", "2", "3", "4", "5", "6", "7", "8", "9", "10", "Jack", "Queen", "King", "Ace"};
     private static final Material[] CARD_MATERIALS = {
             Material.WHITE_BANNER, // 2
             Material.WHITE_BANNER, // 3
@@ -70,16 +69,35 @@ public class HigherLowerGame {
      */
     public static void startGame(Player player, int betAmount) {
         HigherLowerSession session = new HigherLowerSession(player.getUniqueId(), betAmount);
-        // Draw initial card
-        session.currentCard = drawCard();
-        activeSessions.put(player.getUniqueId(), session);
+        try {
+            // Draw initial card
+            session.currentCard = drawCard();
 
-        String title = GamblingConfig.getHigherLowerMenuTitle();
-        Inventory inventory = Bukkit.createInventory(player, 27, title);
+            String title = GamblingConfig.getHigherLowerMenuTitle();
+            Inventory inventory = Bukkit.createInventory(player, 27, title);
+            session.inventory = inventory;
+            activeSessions.put(player.getUniqueId(), session);
 
-        updateDisplay(inventory, session);
-        player.openInventory(inventory);
-        HigherLowerMenuEvents.menus.add(inventory);
+            updateDisplay(inventory, session);
+            HigherLowerMenuEvents.menus.add(inventory);
+            try {
+                player.openInventory(inventory);
+            } finally {
+                if (player.getOpenInventory().getTopInventory() != inventory)
+                    throw new IllegalStateException("Gambling inventory opening was cancelled");
+            }
+        } catch (RuntimeException failure) {
+            activeSessions.remove(session.playerUUID, session);
+            HigherLowerMenuEvents.menus.remove(session.inventory);
+            try {
+                // Setup never reached a playable game. Preserve an already selected outcome if one exists.
+                GamblingEconomyHandler.resolveOutcome(session.playerUUID, session.betAmount);
+            } catch (RuntimeException settlementFailure) {
+                failure.addSuppressed(settlementFailure);
+            }
+            com.magmaguy.magmacore.util.Logger.warn("Could not open gambling game for " + session.playerUUID + ": " + failure);
+            player.sendMessage(com.magmaguy.elitemobs.config.EconomySettingsConfig.getShopTransactionFailedMessage());
+        }
     }
 
     /**
@@ -92,9 +110,15 @@ public class HigherLowerGame {
     /**
      * Gets the display name for a card value.
      */
-    private static String getCardName(int value) {
+    static String getCardName(int value) {
         if (value < 2 || value > 14) return "?";
-        return CARD_NAMES[value];
+        return switch (value) {
+            case 11 -> GamblingConfig.getHigherLowerCardJack();
+            case 12 -> GamblingConfig.getHigherLowerCardQueen();
+            case 13 -> GamblingConfig.getHigherLowerCardKing();
+            case 14 -> GamblingConfig.getHigherLowerCardAce();
+            default -> String.valueOf(value);
+        };
     }
 
     /**
@@ -235,7 +259,6 @@ public class HigherLowerGame {
 
         // Store for animation
         session.nextCard = nextCard;
-        session.lastGuessCorrect = playerWins;
 
         // STEP 2: Process outcome BEFORE animation
         if (playerWins) {
@@ -421,8 +444,31 @@ public class HigherLowerGame {
     }
 
     public static void shutdown() {
-        activeSessions.clear();
-        HigherLowerMenuEvents.menus.clear();
+        for (HigherLowerSession session : List.copyOf(activeSessions.values())) {
+            closeSession(session);
+            Player player = Bukkit.getPlayer(session.playerUUID);
+            if (player != null && player.getOpenInventory().getTopInventory() == session.inventory)
+                player.closeInventory();
+        }
+    }
+
+    private static void closeSession(HigherLowerSession session) {
+        if (!activeSessions.remove(session.playerUUID, session)) return;
+        HigherLowerMenuEvents.menus.remove(session.inventory);
+        double payout = 0;
+        if (session.streak > 0 && !session.gameOver)
+            payout = GamblingEconomyHandler.calculatePayout(session.betAmount, session.multiplier);
+        try {
+            // An already-selected payout is retained by the economy owner, including rejected credits.
+            double awarded = GamblingEconomyHandler.resolveOutcome(session.playerUUID, payout);
+            Player player = Bukkit.getPlayer(session.playerUUID);
+            if (awarded > 0 && player != null && player.isOnline())
+                player.sendMessage(GamblingConfig.getHigherLowerAutoCashOutChat()
+                        .replace("%amount%", String.format("%.2f", awarded))
+                        .replace("%streak%", String.valueOf(session.streak)));
+        } catch (RuntimeException failure) {
+            com.magmaguy.magmacore.util.Logger.warn("Gambling close could not settle " + session.playerUUID + ": " + failure);
+        }
     }
 
     /**
@@ -434,7 +480,6 @@ public class HigherLowerGame {
         int streak = 0;
         double multiplier = 1.0;
         boolean isProcessing = false;
-        boolean lastGuessCorrect = false;
         boolean gameOver = false;
         boolean forcedCashOut = false;
         double winAmount = 0;
@@ -456,7 +501,7 @@ public class HigherLowerGame {
             if (player == null) return;
 
             HigherLowerSession session = activeSessions.get(player.getUniqueId());
-            if (session == null) return;
+            if (session == null || session.inventory != event.getInventory()) return;
 
             int slot = event.getSlot();
 
@@ -471,24 +516,9 @@ public class HigherLowerGame {
 
         @EventHandler
         public void onClose(InventoryCloseEvent event) {
-            if (!menus.remove(event.getInventory())) return;
-            HigherLowerSession session = activeSessions.remove(event.getPlayer().getUniqueId());
-            if (session == null) return;
-
-            // Auto-cash-out if player has a winning streak and hasn't been paid yet
-            if (session.streak > 0 && !session.gameOver) {
-                double payout = session.betAmount * session.multiplier;
-                double awarded = GamblingEconomyHandler.resolveOutcome(event.getPlayer().getUniqueId(), payout);
-                if (awarded > 0 && event.getPlayer() instanceof Player player) {
-                    player.sendMessage(
-                            GamblingConfig.getHigherLowerAutoCashOutChat()
-                                    .replace("%amount%", String.format("%.2f", awarded))
-                                    .replace("%streak%", String.valueOf(session.streak)));
-                }
-            } else if (!session.gameOver) {
-                // No streak, player closed without playing — forfeit
-                GamblingEconomyHandler.resolveOutcome(event.getPlayer().getUniqueId(), 0);
-            }
+            if (!menus.contains(event.getInventory())) return;
+            HigherLowerSession session = activeSessions.get(event.getPlayer().getUniqueId());
+            if (session != null && session.inventory == event.getInventory()) closeSession(session);
         }
     }
 }

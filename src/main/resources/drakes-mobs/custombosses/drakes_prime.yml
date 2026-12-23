@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: RAVAGER
+name: "$bossLevel &6&lTitan Primordial"
+level: dynamic
+healthMultiplier: 4.5
+damageMultiplier: 1.6
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_push.yml
+- invulnerability_knockback.yml
+- movement_speed.yml

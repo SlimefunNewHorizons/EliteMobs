@@ -74,13 +74,10 @@ public class WormholeEntry implements PersistentObject {
     private final int wormholeNumber;
     // Line rendering data (similar to HourglassStructure)
     private final List<DrawLine.LineData> lineDataList = new ArrayList<>();
-    // Track if we're currently initializing to prevent loops
-    private final boolean isInitializing = false;
     @Getter
     private Location location;
     @Getter
     private String locationString;
-    @Getter
     private String armorStandText;
     // Use real TextDisplay entity - Minecraft handles visibility automatically
     private TextDisplay textDisplay = null;
@@ -103,7 +100,6 @@ public class WormholeEntry implements PersistentObject {
     private int rotationIndex = 0;
     private static final long LINES_RECREATION_COOLDOWN_MS = 500; // 500ms cooldown after clearing
     private static final int TICKS_WITHOUT_LOS_BEFORE_CLEAR = 100; // Clear lines after ~5 seconds without LOS
-    private volatile boolean isProcessingChunkEvent = false; // Prevent race conditions during chunk events
     private long lastLinesClearTime = 0; // Cooldown to prevent rapid recreation
     private int particleTickCounter = 0; // Counter for particle spawn rate
     private int ticksWithoutLOS = 0; // Track how long no player has had LOS
@@ -208,7 +204,38 @@ public class WormholeEntry implements PersistentObject {
         return teleportLocation.clone();
     }
 
+    /**
+     * The package this end leads to while that package exists but is not installed, or null. Read when a player
+     * uses the portal rather than stored: wormholes load before packages do, and a package can be installed or
+     * removed later, so a message chosen at construction goes stale.
+     */
+    public EMPackage getUninstalledDestinationPackage() {
+        if (locationString == null || locationString.contains(",")) return null;
+        EMPackage emPackage = EMPackage.getEmPackages().get(locationString);
+        if (emPackage == null || (emPackage.isDownloaded() && emPackage.isInstalled())) return null;
+        return emPackage;
+    }
+
+    /** True for a coordinate end whose world is not loaded. */
+    boolean isCoordinateInUnloadedWorld() {
+        if (locationString == null || !locationString.contains(",")) return false;
+        try {
+            return location == null || location.getWorld() == null;
+        } catch (IllegalArgumentException unloaded) {
+            return true;
+        }
+    }
+
+    private void clearUnavailableMessages() {
+        portalMissingMessage = null;
+        opMessage = null;
+        showDownloadHint = false;
+    }
+
     private void setLocationFromConfiguration() {
+        // Recomputed from scratch each time: a world that loads after this entry was built (dungeon worlds load after
+        // wormholes on every boot) must not keep the "set up this portal" message from the first, unresolved attempt.
+        clearUnavailableMessages();
         if (locationString.contains(",")) {
             this.worldName = ConfigurationLocation.worldName(locationString);
             this.location = ConfigurationLocation.serialize(locationString);
@@ -233,6 +260,7 @@ public class WormholeEntry implements PersistentObject {
     }
 
     public void onDungeonInstall() {
+        clearUnavailableMessages();
         this.location = getDungeonLocation();
         if (persistentObjectHandler != null) persistentObjectHandler.remove();
         persistentObjectHandler = new PersistentObjectHandler(this);
@@ -254,22 +282,17 @@ public class WormholeEntry implements PersistentObject {
 
     @Override
     public void chunkUnload() {
-        isProcessingChunkEvent = true;
-        try {
-            clearLines();
-            playersViewingLines.clear(); // Clear player tracking on chunk unload
-            if (textDisplay != null && textDisplay.isValid()) {
-                textDisplay.remove();
-                textDisplay = null;
-            }
-            if (staticModel != null) {
-                staticModel.remove();
-                staticModel = null;
-            }
-            removeBedrockMarker();
-        } finally {
-            isProcessingChunkEvent = false;
+        clearLines();
+        playersViewingLines.clear(); // Clear player tracking on chunk unload
+        if (textDisplay != null && textDisplay.isValid()) {
+            textDisplay.remove();
+            textDisplay = null;
         }
+        if (staticModel != null) {
+            staticModel.remove();
+            staticModel = null;
+        }
+        removeBedrockMarker();
     }
 
     @Override
@@ -305,6 +328,16 @@ public class WormholeEntry implements PersistentObject {
         remove();
     }
 
+    /** Retires this entry for good: visuals, persistence registration and its place in the tick set. */
+    void discard() {
+        stop();
+        if (persistentObjectHandler != null) {
+            persistentObjectHandler.remove();
+            persistentObjectHandler = null;
+        }
+        wormholeEntries.remove(this);
+    }
+
     private void remove(){
         if (textDisplay != null && textDisplay.isValid()) {
             textDisplay.remove();
@@ -319,10 +352,19 @@ public class WormholeEntry implements PersistentObject {
     }
 
     public void updateLocation(Player player) {
-        locationString = ConfigurationLocation.deserialize(player.getLocation());
-        location = player.getLocation().add(new Vector(0, 1 * wormhole.getWormholeConfigFields().getSizeMultiplier(), 0));
-        wormhole.getWormholeConfigFields().setWormholeEntryLocation(location, wormholeNumber);
+        // An instance copy shares the blueprint's config file; never write an instance world location into it.
+        if (wormhole.isInstanceCopy()) return;
+        Location replacement = player.getLocation().add(0,
+                wormhole.getWormholeConfigFields().getSizeMultiplier(), 0);
+        wormhole.getWormholeConfigFields().setWormholeEntryLocation(replacement, wormholeNumber);
+        remove();
         if (persistentObjectHandler != null) persistentObjectHandler.remove();
+        location = replacement;
+        locationString = ConfigurationLocation.deserialize(replacement);
+        worldName = replacement.getWorld().getName();
+        portalMissingMessage = null;
+        opMessage = null;
+        showDownloadHint = false;
         persistentObjectHandler = new PersistentObjectHandler(this);
     }
 
@@ -332,11 +374,6 @@ public class WormholeEntry implements PersistentObject {
      * @param nearbyPlayers List of players within 30 blocks (already filtered by WormholeManager)
      */
     public void tick(List<Player> nearbyPlayers) {
-        // Prevent race condition during chunk load/unload events
-        if (isProcessingChunkEvent) {
-            return;
-        }
-
         // CRITICAL: Check chunk loading FIRST - do nothing if chunk isn't loaded
         if (location == null || location.getWorld() == null ||
                 !ChunkLocationChecker.chunkAtLocationIsLoaded(location)) {
@@ -534,13 +571,12 @@ public class WormholeEntry implements PersistentObject {
             List<DrawLine.LineData> oldLines = new ArrayList<>(lineDataList);
             lineDataList.clear();
             linesInitialized = false;
-            cachedEdges = null;
 
             // Get concrete color that matches the wormhole's particle color (only once)
             concreteColor = getConcreteColorForWormhole();
 
             // Get edges from shape (connect points based on shape type) - cache this
-            cachedEdges = getEdgesForShape(currentFrame);
+            if (cachedEdges == null) cachedEdges = getEdgesForShape(wormhole.getCachedRotations().getFirst());
 
             // Create lines for each edge
             try {
@@ -875,7 +911,6 @@ public class WormholeEntry implements PersistentObject {
         }
         lineDataList.clear();
         linesInitialized = false;
-        cachedEdges = null;
         playersViewingLines.clear(); // Clear player tracking to force fresh state
         lastLinesClearTime = System.currentTimeMillis();
     }

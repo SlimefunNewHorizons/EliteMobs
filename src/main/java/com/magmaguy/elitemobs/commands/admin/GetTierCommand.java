@@ -2,6 +2,8 @@ package com.magmaguy.elitemobs.commands.admin;
 
 import com.magmaguy.elitemobs.api.utils.EliteItemManager;
 import com.magmaguy.elitemobs.config.CommandMessagesConfig;
+import com.magmaguy.elitemobs.config.AdvancedCombatSystemConfig;
+import com.magmaguy.elitemobs.advancedcombat.weapons.AdvancedMagicWeaponItems;
 import com.magmaguy.elitemobs.items.EliteItemLore;
 import com.magmaguy.elitemobs.items.ItemTagger;
 import com.magmaguy.elitemobs.items.itemconstructor.EliteItemSkins;
@@ -17,6 +19,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.util.List;
+
 public class GetTierCommand {
     private GetTierCommand() {
     }
@@ -30,6 +34,13 @@ public class GetTierCommand {
     }
 
     private static void grantLoadout(Player player, int tierLevel, boolean limited) {
+        long targetXP;
+        try {
+            targetXP = SkillXPCalculator.totalXPForLevel(tierLevel);
+        } catch (IllegalArgumentException unsupportedLevel) {
+            Logger.sendMessage(player, "&c" + unsupportedLevel.getMessage());
+            return;
+        }
         ItemStack helmet = new ItemStack(Material.IRON_HELMET);
         addDurability(helmet);
         ItemStack chestplate = new ItemStack(Material.IRON_CHESTPLATE);
@@ -48,6 +59,7 @@ public class GetTierCommand {
         ItemStack crossbow = null;
         ItemStack trident = null;
         ItemStack mace = null;
+        List<ItemStack> magicWeapons = List.of();
         if (!limited) {
             axe = new ItemStack(Material.IRON_AXE);
             addDurability(axe);
@@ -64,6 +76,10 @@ public class GetTierCommand {
                 addDurability(spear);
             } catch (NoSuchFieldError ignored) {
                 // SPEAR doesn't exist pre-1.21.11
+            }
+            if (AdvancedCombatSystemConfig.isEnabled()) {
+                magicWeapons = AdvancedMagicWeaponItems.generateDebugLoadout(tierLevel, player);
+                magicWeapons.forEach(GetTierCommand::addDurability);
             }
         }
         ItemStack cheatSword = new ItemStack(Material.NETHERITE_SWORD);
@@ -121,22 +137,22 @@ public class GetTierCommand {
         player.getInventory().setChestplate(chestplate);
         player.getInventory().setLeggings(leggings);
         player.getInventory().setBoots(boots);
-        player.getInventory().addItem(sword);
-        player.getInventory().addItem(bow);
-        if (axe != null) player.getInventory().addItem(axe);
-        if (scythe != null) player.getInventory().addItem(scythe);
-        if (crossbow != null) player.getInventory().addItem(crossbow);
-        if (trident != null) player.getInventory().addItem(trident);
-        if (mace != null) player.getInventory().addItem(mace);
-        if (spear != null) player.getInventory().addItem(spear);
-        player.getInventory().addItem(cheatSword);
-        player.getInventory().addItem(new ItemStack(Material.SHIELD));
-        player.getInventory().addItem(new ItemStack(Material.ARROW, 64));
-        if (!limited) player.getInventory().addItem(new ItemStack(Material.COOKED_BEEF, 64));
-        if (!limited) player.getInventory().addItem(new ItemStack(Material.ARROW, 64));
+        giveItem(player, sword);
+        giveItem(player, bow);
+        if (axe != null) giveItem(player, axe);
+        if (scythe != null) giveItem(player, scythe);
+        if (crossbow != null) giveItem(player, crossbow);
+        if (trident != null) giveItem(player, trident);
+        if (mace != null) giveItem(player, mace);
+        if (spear != null) giveItem(player, spear);
+        for (ItemStack magicWeapon : magicWeapons) giveItem(player, magicWeapon);
+        giveItem(player, cheatSword);
+        giveItem(player, new ItemStack(Material.SHIELD));
+        giveItem(player, new ItemStack(Material.ARROW, 64));
+        if (!limited) giveItem(player, new ItemStack(Material.COOKED_BEEF, 64));
+        if (!limited) giveItem(player, new ItemStack(Material.ARROW, 64));
 
         // Also set all skill levels to match the tier level
-        long targetXP = SkillXPCalculator.totalXPForLevel(tierLevel);
         for (SkillType skillType : SkillType.values()) {
             PlayerData.setSkillXP(player.getUniqueId(), skillType, targetXP);
         }
@@ -150,6 +166,11 @@ public class GetTierCommand {
         Logger.sendMessage(player, CommandMessagesConfig.getGetTierGaveGearMessage().replace("$level", String.valueOf(tierLevel)));
         Logger.sendMessage(player, CommandMessagesConfig.getGetTierIronSwordMessage());
         Logger.sendMessage(player, CommandMessagesConfig.getGetTierCheatSwordMessage());
+    }
+
+    private static void giveItem(Player player, ItemStack itemStack) {
+        for (ItemStack overflow : player.getInventory().addItem(itemStack).values())
+            player.getWorld().dropItem(player.getLocation(), overflow);
     }
 
     private static void addDurability(ItemStack itemStack) {

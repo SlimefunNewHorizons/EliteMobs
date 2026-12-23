@@ -1,11 +1,14 @@
 package com.magmaguy.elitemobs.versionnotifier;
 
+import com.magmaguy.magmacore.nightbreak.NightbreakChatStyle;
+
 import com.magmaguy.elitemobs.EliteMobs;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.CommandMessagesConfig;
 import com.magmaguy.elitemobs.config.InitializeConfig;
 import com.magmaguy.elitemobs.dungeons.EMPackage;
 import com.magmaguy.elitemobs.utils.DiscordLinks;
+import com.magmaguy.magmacore.menus.SetupMenu;
 import com.magmaguy.magmacore.nightbreak.NightbreakAccount;
 import com.magmaguy.magmacore.nightbreak.NightbreakContentManager;
 import com.magmaguy.magmacore.nightbreak.NightbreakPluginUpdater;
@@ -41,10 +44,51 @@ public class VersionChecker {
     private static NightbreakAccount.TokenChangeListenerRegistration
             tokenChangeListener;
     private static BukkitTask scheduledCheckTask;
+    private static volatile long lifecycleGeneration;
+    private static volatile long contentRefreshSequence;
 
     private VersionChecker() {
     }
+
+    /**
+     * True when the Nightbreak catalog is loaded and has not released this slug: it is missing from the catalog or
+     * listed without a version. A premade package can name its slug before its content goes live; the setup menu
+     * then lists it under Coming soon. False while the catalog is unavailable.
+     */
+    public static boolean isKnownUnreleased(String slug) {
+        return NightbreakContentManager.isKnownUnpublished(slug);
+    }
+
     private static volatile long lastRefreshTimestamp = 0;
+
+    private static boolean isCurrent(long generation) {
+        return generation == lifecycleGeneration && !MetadataHandler.shutdownRequested;
+    }
+
+    private static void publish(long generation, Runnable publication) {
+        if (!isCurrent(generation)) return;
+        if (Bukkit.isPrimaryThread()) {
+            publication.run();
+            return;
+        }
+        try {
+            Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> {
+                if (isCurrent(generation)) publication.run();
+            });
+        } catch (org.bukkit.plugin.IllegalPluginAccessException disabled) {
+            if (isCurrent(generation)) throw disabled;
+        }
+    }
+
+    private static boolean isCurrentContent(long generation, long refresh) {
+        return isCurrent(generation) && refresh == contentRefreshSequence;
+    }
+
+    private static void publishContent(long generation, long refresh, Runnable publication) {
+        publish(generation, () -> {
+            if (isCurrentContent(generation, refresh)) publication.run();
+        });
+    }
 
     /**
      * Compares a Minecraft version with the current version on the server. Returns true if the version on the server is older.
@@ -55,39 +99,16 @@ public class VersionChecker {
      * @return Whether the version is under the value to be compared
      */
     public static boolean serverVersionOlderThan(int majorVersion, int minorVersion) {
-
-        String[] splitVersion = Bukkit.getBukkitVersion().split("[.]");
-
-        int actualMajorVersion;
-        int actualMinorVersion = 0;
-
-        if (splitVersion[0].equals("1")) {
-            // Legacy format: 1.MAJOR.MINOR-R0.1-SNAPSHOT (e.g. 1.21.11-R0.1-SNAPSHOT)
-            actualMajorVersion = Integer.parseInt(splitVersion[1].split("-")[0]);
-            if (splitVersion.length > 2)
-                actualMinorVersion = Integer.parseInt(splitVersion[2].split("-")[0]);
-        } else {
-            // New year.drop format: MAJOR.MINOR-R0.1-SNAPSHOT (e.g. 26.1-R0.1-SNAPSHOT)
-            actualMajorVersion = Integer.parseInt(splitVersion[0].split("-")[0]);
-            if (splitVersion.length > 1)
-                actualMinorVersion = Integer.parseInt(splitVersion[1].split("-")[0]);
-        }
-
-        if (actualMajorVersion < majorVersion)
-            return true;
-
-        if (actualMajorVersion == majorVersion)
-            return actualMinorVersion < minorVersion;
-
-        return false;
-
+        return com.magmaguy.magmacore.util.VersionChecker.serverVersionOlderThan(majorVersion, minorVersion);
     }
-
     private static void checkPluginVersion() {
+        long generation = lifecycleGeneration;
+        String installedVersion = MetadataHandler.PLUGIN.getDescription().getVersion();
         new BukkitRunnable() {
             @Override
             public void run() {
-                String currentVersion = MetadataHandler.PLUGIN.getDescription().getVersion();
+                if (!isCurrent(generation)) return;
+                String currentVersion = installedVersion;
                 boolean snapshot = false;
                 if (currentVersion.contains("SNAPSHOT")) {
                     snapshot = true;
@@ -102,30 +123,32 @@ public class VersionChecker {
                     try {
                         publicVersion = VersionChecker.readStringFromURL("https://api.spigotmc.org/legacy/update.php?resource=40090");
                     } catch (IOException e) {
-                        handleConnectionError("plugin version check", e);
+                        publish(generation, () -> handleConnectionError("plugin version check", e));
                         return;
                     }
                 }
 
-                Logger.info("Latest public release is " + publicVersion);
-                Logger.info("Your version is " + MetadataHandler.PLUGIN.getDescription().getVersion());
-
-                if (NightbreakPluginUpdater.compareVersions(publicVersion, currentVersion) > 0) {
-                    outOfDateHandler();
-                    return;
-                }
-
-                if (!snapshot)
-                    Logger.info("You are running the latest version!");
-                else
-                    Logger.info("You are running a snapshot version! You can check for updates in the #releases channel on the EliteMobs Discord!");
-
-                pluginIsUpToDate = true;
+                boolean outdated = NightbreakPluginUpdater.compareVersions(publicVersion, currentVersion) > 0;
+                boolean snapshotVersion = snapshot;
+                String latestVersion = publicVersion;
+                publish(generation, () -> {
+                    Logger.info("Latest public release is " + latestVersion);
+                    Logger.info("Your version is " + installedVersion);
+                    if (outdated) {
+                        outOfDateHandler();
+                        return;
+                    }
+                    Logger.info(snapshotVersion
+                            ? "You are running a snapshot version! You can check for updates in the #releases channel on the EliteMobs Discord!"
+                            : "You are running the latest version!");
+                    pluginIsUpToDate = true;
+                });
             }
         }.runTaskAsynchronously(MetadataHandler.PLUGIN);
     }
 
     public static void shutdown() {
+        lifecycleGeneration++;
         if (tokenChangeListener != null) {
             tokenChangeListener.close();
             tokenChangeListener = null;
@@ -141,244 +164,64 @@ public class VersionChecker {
         lastRefreshTimestamp = 0;
     }
 
-    /**
-     * Fetches JSON data from the Nightbreak API
-     *
-     * @param urlString The URL to fetch from
-     * @return The JSON response as a string
-     * @throws IOException If the request fails
-     */
-    private static String fetchFromNightbreak(String urlString) throws IOException {
-        URL url = new URL(urlString);
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod("GET");
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setConnectTimeout(10000);
-        connection.setReadTimeout(10000);
-
-        int responseCode = connection.getResponseCode();
-        if (responseCode != 200) {
-            throw new IOException("Nightbreak API returned status code: " + responseCode);
-        }
-
-        try (Scanner scanner = new Scanner(connection.getInputStream(), StandardCharsets.UTF_8)) {
-            scanner.useDelimiter("\\A");
-            return scanner.hasNext() ? scanner.next() : "";
-        }
-    }
-
-    /**
-     * Parses the Nightbreak /api/dlc response and extracts slug -> version mappings
-     *
-     * @param json The JSON response from the API
-     * @return Map of slug to version number
-     */
-    private static Map<String, Integer> parseNightbreakDlcResponse(String json) {
-        Map<String, Integer> versions = new HashMap<>();
-
-        // Parse DLC entries from all categories (accessible, patreonRequired, purchaseAvailable)
-        String[] categories = {"accessible", "patreonRequired", "purchaseAvailable"};
-
-        for (String category : categories) {
-            String categoryKey = "\"" + category + "\":";
-            int categoryStart = json.indexOf(categoryKey);
-            if (categoryStart == -1) continue;
-
-            // Find the array for this category
-            int arrayStart = json.indexOf("[", categoryStart);
-            if (arrayStart == -1) continue;
-
-            int arrayEnd = findMatchingBracket(json, arrayStart);
-            if (arrayEnd == -1) continue;
-
-            String arrayContent = json.substring(arrayStart, arrayEnd + 1);
-            parseEntriesFromArray(arrayContent, versions);
-        }
-
-        return versions;
-    }
-
-    /**
-     * Finds the matching closing bracket for an opening bracket
-     */
-    private static int findMatchingBracket(String json, int openPos) {
-        int depth = 0;
-        boolean inString = false;
-        for (int i = openPos; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (c == '"' && (i == 0 || json.charAt(i - 1) != '\\')) {
-                inString = !inString;
-            } else if (!inString) {
-                if (c == '[') depth++;
-                else if (c == ']') {
-                    depth--;
-                    if (depth == 0) return i;
-                }
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * Parses individual DLC entries from a JSON array and extracts slug/version
-     */
-    private static void parseEntriesFromArray(String arrayJson, Map<String, Integer> versions) {
-        int pos = 0;
-        while (pos < arrayJson.length()) {
-            int objectStart = arrayJson.indexOf("{", pos);
-            if (objectStart == -1) break;
-
-            int objectEnd = findMatchingBrace(arrayJson, objectStart);
-            if (objectEnd == -1) break;
-
-            String objectJson = arrayJson.substring(objectStart, objectEnd + 1);
-
-            String slug = extractJsonString(objectJson, "slug");
-            String versionStr = extractJsonString(objectJson, "currentVersion");
-
-            if (slug != null && versionStr != null && !versionStr.isEmpty()) {
-                try {
-                    // Version format is "v11" or similar, strip the 'v' prefix
-                    String numericVersion = versionStr.startsWith("v") ? versionStr.substring(1) : versionStr;
-                    int version = Integer.parseInt(numericVersion);
-                    versions.put(slug, version);
-                } catch (NumberFormatException e) {
-                    Logger.warn("Failed to parse version '" + versionStr + "' for slug '" + slug + "'");
-                }
-            } else if (slug != null && (versionStr == null || versionStr.isEmpty())) {
-                // Slug exists but no version - this is expected for some free content
-                // Only log at debug level to avoid spam
-            }
-
-            pos = objectEnd + 1;
-        }
-    }
-
-    /**
-     * Finds the matching closing brace for an opening brace
-     */
-    private static int findMatchingBrace(String json, int openPos) {
-        int depth = 0;
-        boolean inString = false;
-        for (int i = openPos; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (c == '"' && (i == 0 || json.charAt(i - 1) != '\\')) {
-                inString = !inString;
-            } else if (!inString) {
-                if (c == '{') depth++;
-                else if (c == '}') {
-                    depth--;
-                    if (depth == 0) return i;
-                }
-            }
-        }
-        return -1;
-    }
-
-    /**
-     * Extracts a string value from a JSON object
-     */
-    private static String extractJsonString(String json, String key) {
-        String searchKey = "\"" + key + "\":";
-        int keyIndex = json.indexOf(searchKey);
-        if (keyIndex == -1) return null;
-
-        int valueStart = keyIndex + searchKey.length();
-        // Skip whitespace
-        while (valueStart < json.length() && Character.isWhitespace(json.charAt(valueStart))) {
-            valueStart++;
-        }
-
-        if (valueStart >= json.length()) return null;
-
-        // Check for null value
-        if (json.substring(valueStart).startsWith("null")) {
-            return null;
-        }
-
-        // Check for string value
-        if (json.charAt(valueStart) == '"') {
-            int stringEnd = json.indexOf("\"", valueStart + 1);
-            if (stringEnd == -1) return null;
-            return json.substring(valueStart + 1, stringEnd);
-        }
-
-        return null;
-    }
-
     private static void checkContentVersion() {
         checkContentVersion(null);
     }
 
     private static void checkContentVersion(Runnable onComplete) {
-        if (MetadataHandler.shutdownRequested) return;
-        Bukkit.getScheduler().runTaskAsynchronously(MetadataHandler.PLUGIN, () -> {
-            try {
-                if (MetadataHandler.shutdownRequested) return;
-                String jsonResponse = fetchFromNightbreak("https://nightbreak.io/api/dlc");
-                if (MetadataHandler.shutdownRequested) return;
-                connectionFailed = false;
-                connectionRetryCount = 0;
-
-                Map<String, Integer> remoteVersions = parseNightbreakDlcResponse(jsonResponse);
-                Logger.info("Parsed " + remoteVersions.size() + " content versions from Nightbreak API");
-                processContentVersionData(remoteVersions, true);
-
-                // Prefetch access info after version check completes
-                if (MetadataHandler.shutdownRequested) return;
-                prefetchAccessInfoInternal();
-
-            } catch (IOException e) {
-                if (MetadataHandler.shutdownRequested) return;
-                // Reset throttle so the next setup menu open can retry immediately
-                lastRefreshTimestamp = 0;
-                handleConnectionError("content version check", e);
-
-                if (connectionRetryCount >= MAX_RETRY_ATTEMPTS ||
-                        !(e instanceof UnknownHostException || e instanceof ConnectException || e instanceof SocketTimeoutException)) {
-                    Logger.info("Using local data for content version checks as remote server is unavailable.");
+        long generation = lifecycleGeneration;
+        publish(generation, () -> {
+            long refresh = ++contentRefreshSequence;
+            List<EMPackage> packageSnapshot = new ArrayList<>(EMPackage.getEmPackages().values());
+            Bukkit.getScheduler().runTaskAsynchronously(MetadataHandler.PLUGIN, () -> {
+                try {
+                    if (!isCurrentContent(generation, refresh)) return;
+                    var published = NightbreakAccount.fetchPublicVersions();
+                    publishContent(generation, refresh, () -> {
+                        NightbreakContentManager.cachePublishedVersions(published);
+                        connectionFailed = false;
+                        connectionRetryCount = 0;
+                        Logger.info("Parsed " + published.size() + " content versions from Nightbreak API");
+                        processContentVersionData(published, true);
+                    });
+                    if (!isCurrentContent(generation, refresh)) return;
+                    prefetchAccessInfoInternal(packageSnapshot, published.keySet(), generation, refresh);
+                } catch (IOException failure) {
+                    publishContent(generation, refresh, () -> {
+                        lastRefreshTimestamp = 0;
+                        handleConnectionError("content version check", failure);
+                        if (connectionRetryCount >= MAX_RETRY_ATTEMPTS ||
+                                !(failure instanceof UnknownHostException || failure instanceof ConnectException || failure instanceof SocketTimeoutException))
+                            Logger.info("Using local data for content version checks as remote server is unavailable.");
+                    });
+                } finally {
+                    publishContent(generation, refresh, () -> {
+                        SetupMenu.refreshContentFor((JavaPlugin) MetadataHandler.PLUGIN);
+                        if (onComplete != null) onComplete.run();
+                    });
                 }
-            } finally {
-                completeRefresh(onComplete);
-            }
+            });
         });
     }
-
     /**
      * Process the content version data from Nightbreak API
      *
      * @param remoteVersions Map of slug to version from Nightbreak
      */
-    private static void processContentVersionData(Map<String, Integer> remoteVersions) {
-        processContentVersionData(remoteVersions, true);
-    }
-
-    private static void processContentVersionData(Map<String, Integer> remoteVersions, boolean notifyAdmins) {
+    private static void processContentVersionData(Map<String, NightbreakAccount.VersionInfo> remoteVersions, boolean notifyAdmins) {
         // Track newly found outdated packages
         List<EMPackage> newlyOutdated = new ArrayList<>();
         Set<EMPackage> checkedPackages = new HashSet<>();
         Set<EMPackage> currentlyOutdated = new HashSet<>();
 
-        // Snapshot to avoid ConcurrentModificationException from async iteration
         List<EMPackage> packageSnapshot = new ArrayList<>(EMPackage.getEmPackages().values());
-
+        Set<String> metaChildren = EMPackage.getMetaPackageChildFilenames();
         for (EMPackage emPackage : packageSnapshot) {
             // Skip non-default dungeons unless they have a nightbreak slug for version checking
             String slug = emPackage.getContentPackagesConfigFields().getNightbreakSlug();
             if (!emPackage.getContentPackagesConfigFields().isDefaultDungeon() && (slug == null || slug.isEmpty())) continue;
 
-            // Skip packages contained in meta packages
-            boolean containedInMetaPackage = false;
-            for (EMPackage metaPackage : packageSnapshot) {
-                if (metaPackage.getContentPackagesConfigFields().getContainedPackages() != null &&
-                        !metaPackage.getContentPackagesConfigFields().getContainedPackages().isEmpty() &&
-                        metaPackage.getContentPackagesConfigFields().getContainedPackages().contains(emPackage.getContentPackagesConfigFields().getFilename())) {
-                    containedInMetaPackage = true;
-                    break;
-                }
-            }
-            if (containedInMetaPackage) continue;
-
+            if (metaChildren.contains(emPackage.getContentPackagesConfigFields().getFilename())) continue;
             // slug already fetched above for defaultDungeon check
             if (slug == null || slug.isEmpty()) {
                 // No slug configured, skip version checking for this content
@@ -392,14 +235,14 @@ public class VersionChecker {
                 continue;
             }
 
-            Integer remoteVersion = remoteVersions.get(slug);
-            if (remoteVersion == null) {
-                Logger.warn("No version info found on Nightbreak for content: " + emPackage.getContentPackagesConfigFields().getName() + " (slug: " + slug + ")");
+            var version = remoteVersions.get(slug);
+            if (version == null) {
                 emPackage.setOutOfDate(false);
                 outdatedPackages.remove(emPackage);
                 continue;
             }
 
+            int remoteVersion = version.versionInt;
             int localVersion = emPackage.getContentPackagesConfigFields().getDungeonVersion();
             if (remoteVersion > localVersion) {
                 emPackage.setOutOfDate(true);
@@ -426,13 +269,10 @@ public class VersionChecker {
 
         // Notify online admins about newly found outdated packages
         if (notifyAdmins && !newlyOutdated.isEmpty()) {
-            notifyOnlineAdmins(newlyOutdated);
+            if (com.magmaguy.magmacore.nightbreak.NightbreakSetup.participating())
+                com.magmaguy.magmacore.nightbreak.NightbreakSetup.refreshNotices();
+            else notifyOnlineAdmins(newlyOutdated);
         }
-    }
-
-    private static void completeRefresh(Runnable onComplete) {
-        if (onComplete == null || MetadataHandler.shutdownRequested) return;
-        Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, onComplete);
     }
 
     /**
@@ -453,8 +293,11 @@ public class VersionChecker {
                         " seconds (Attempt " + connectionRetryCount + "/" + MAX_RETRY_ATTEMPTS + ")");
 
                 // Schedule a retry after delay
+                long generation = lifecycleGeneration;
+                long refresh = contentRefreshSequence;
                 Bukkit.getScheduler().runTaskLaterAsynchronously(MetadataHandler.PLUGIN,
-                        () -> checkContentVersion(), 20L * RETRY_DELAY_SECONDS);
+                        () -> publishContent(generation, refresh, VersionChecker::checkContentVersion),
+                        20L * RETRY_DELAY_SECONDS);
             } else {
                 Logger.warn("Failed to connect for " + checkType + " after " + MAX_RETRY_ATTEMPTS +
                         " attempts. Will continue without version checking. Error: " + e.getMessage());
@@ -469,7 +312,10 @@ public class VersionChecker {
     }
 
     private static String readStringFromURL(String url) throws IOException {
-        try (Scanner scanner = new Scanner(new URL(url).openStream(),
+        URLConnection connection = new URL(url).openConnection();
+        connection.setConnectTimeout(10000);
+        connection.setReadTimeout(10000);
+        try (Scanner scanner = new Scanner(connection.getInputStream(),
                 StandardCharsets.UTF_8)) {
             scanner.useDelimiter("\\A");
             return scanner.hasNext() ? scanner.next() : "";
@@ -487,11 +333,11 @@ public class VersionChecker {
      */
     private static void notifyOnlineAdmins(List<EMPackage> newlyOutdated) {
         // Must run on main thread to access Bukkit
-        Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, () -> {
+        publish(lifecycleGeneration, () -> {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 if (!player.hasPermission("elitemobs.versionnotification")) continue;
 
-                Logger.sendSimpleMessage(player, "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
+                Logger.sendSimpleMessage(player, NightbreakChatStyle.separator());
                 NightbreakPluginUpdater.PluginUpdateCheck pluginUpdateCheck = currentPluginUpdateCheck();
                 if (hasPluginUpdateNotice(pluginUpdateCheck)) {
                     sendPluginUpdateNotice(player, pluginUpdateCheck);
@@ -524,12 +370,13 @@ public class VersionChecker {
                             )
                     );
                 }
-                Logger.sendSimpleMessage(player, "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
+                Logger.sendSimpleMessage(player, NightbreakChatStyle.separator());
             }
         });
     }
 
     public static void check() {
+        long generation = lifecycleGeneration;
         // Run immediately on startup
         checkPluginVersion();
         checkContentVersion();
@@ -544,13 +391,16 @@ public class VersionChecker {
             tokenChangeListener.close();
         }
         tokenChangeListener = NightbreakAccount.registerTokenChangeListener(
-                () -> {
+                () -> publish(generation, () -> {
+                    contentRefreshSequence++;
                     invalidateRefreshCooldown();
+                    EMPackage.getEmPackages().values().forEach(pack -> pack.setCachedAccessInfo(null));
+                    SetupMenu.refreshContentFor((JavaPlugin) MetadataHandler.PLUGIN);
                     if (NightbreakAccount.hasToken()) {
                         Logger.info("Account token changed; refreshing content access info.");
                         refreshContentAndAccess();
                     }
-                });
+                }));
 
         // Schedule repeating task every 24 hours
         if (scheduledCheckTask != null) {
@@ -558,6 +408,7 @@ public class VersionChecker {
         }
         scheduledCheckTask = Bukkit.getScheduler().runTaskTimer(
                 MetadataHandler.PLUGIN, () -> {
+            if (!isCurrent(generation)) return;
             Logger.info("Running scheduled 24-hour version and access check...");
             checkPluginVersion();
             checkContentVersion();
@@ -582,26 +433,19 @@ public class VersionChecker {
     }
 
     public static void applyCachedContentAndAccess() {
-        Map<String, Integer> cachedVersions = new HashMap<>();
-        NightbreakContentManager.getVersionCache().forEach((slug, versionInfo) -> {
-            if (slug != null && versionInfo != null && versionInfo.versionInt > 0) {
-                cachedVersions.put(slug, versionInfo.versionInt);
-            }
-        });
+        var cachedVersions = NightbreakContentManager.getVersionCache();
         if (!cachedVersions.isEmpty()) {
             processContentVersionData(cachedVersions, false);
         }
 
-        NightbreakContentManager.getAccessCache().forEach((slug, accessInfo) -> {
-            if (slug == null || accessInfo == null) return;
-            for (EMPackage emPackage : EMPackage.getEmPackages().values()) {
-                if (slug.equals(emPackage.getContentPackagesConfigFields().getNightbreakSlug())) {
-                    emPackage.setCachedAccessInfo(accessInfo);
-                }
-            }
-        });
+        var accessCache = NightbreakContentManager.getAccessCache();
+        for (EMPackage emPackage : EMPackage.getEmPackages().values()) {
+            String slug = emPackage.getContentPackagesConfigFields().getNightbreakSlug();
+            if (slug == null) continue;
+            NightbreakAccount.AccessInfo accessInfo = accessCache.get(slug);
+            if (accessInfo != null) emPackage.setCachedAccessInfo(accessInfo);
+        }
     }
-
     private static NightbreakPluginUpdater.PluginUpdateCheck currentPluginUpdateCheck() {
         NightbreakPluginUpdater.CachedPluginUpdateCheck snapshot = NightbreakPluginUpdater.getCachedUpdateCheck(
                 (JavaPlugin) MetadataHandler.PLUGIN,
@@ -661,19 +505,19 @@ public class VersionChecker {
      * Prefetches access info for all content packages with Nightbreak slugs.
      * Called internally after version checks complete.
      */
-    private static void prefetchAccessInfoInternal() {
-        if (!NightbreakAccount.hasToken()) return;
-
-        // Snapshot to avoid ConcurrentModificationException from async iteration
-        List<EMPackage> packageSnapshot = new ArrayList<>(EMPackage.getEmPackages().values());
+    private static void prefetchAccessInfoInternal(List<EMPackage> packageSnapshot, Set<String> published,
+                                                 long generation, long refresh) {
+        if (!isCurrentContent(generation, refresh) || !NightbreakAccount.hasToken()) return;
+        NightbreakAccount account = NightbreakAccount.getInstance();
+        if (account == null) return;
 
         // Deduplicate by slug — many packages share the same slug, no need to hit the API repeatedly
         Map<String, NightbreakAccount.AccessInfo> slugCache = new HashMap<>();
+        Map<EMPackage, NightbreakAccount.AccessInfo> resolvedAccess = new HashMap<>();
         List<String> failedSlugs = new ArrayList<>();
-        int prefetched = 0;
         boolean authFailed = NightbreakAccount.hasAuthFailure();
         if (authFailed) {
-            logNightbreakTokenRejected();
+            publishContent(generation, refresh, VersionChecker::logNightbreakTokenRejected);
             return;
         }
 
@@ -682,16 +526,19 @@ public class VersionChecker {
             // checkAccess can take up to 10s on its HTTP timeout, and Bukkit
             // nags ("not properly shutting down its async tasks") if this
             // task is still alive when onDisable returns.
-            if (MetadataHandler.shutdownRequested) return;
+            if (!isCurrentContent(generation, refresh)) return;
 
             String slug = pkg.getContentPackagesConfigFields().getNightbreakSlug();
             if (slug == null || slug.isEmpty()) continue;
+            if (!published.contains(slug)) continue;
 
             NightbreakAccount.AccessInfo info;
             if (slugCache.containsKey(slug)) {
                 info = slugCache.get(slug);
             } else {
-                info = NightbreakAccount.getInstance().checkAccess(slug);
+                if (NightbreakAccount.getInstance() != account) return;
+                info = account.checkAccess(slug);
+                if (!isCurrentContent(generation, refresh) || NightbreakAccount.getInstance() != account) return;
                 if (NightbreakAccount.hasAuthFailure()) {
                     authFailed = true;
                     break;
@@ -703,20 +550,19 @@ public class VersionChecker {
             }
 
             if (info != null) {
-                pkg.setCachedAccessInfo(info);
-                prefetched++;
+                resolvedAccess.put(pkg, info);
             }
         }
-        if (prefetched > 0) {
-            Logger.info("Prefetched Nightbreak access info for " + prefetched + " content packages");
-        }
-        if (authFailed) {
-            logNightbreakTokenRejected();
-            return;
-        }
-        if (!failedSlugs.isEmpty()) {
-            Logger.warn("Failed to prefetch access info for " + failedSlugs.size() + " slugs: " + String.join(", ", failedSlugs));
-        }
+        boolean rejectedToken = authFailed;
+        publishContent(generation, refresh, () -> {
+            if (NightbreakAccount.getInstance() != account) return;
+            resolvedAccess.forEach(EMPackage::setCachedAccessInfo);
+            if (!resolvedAccess.isEmpty())
+                Logger.info("Prefetched Nightbreak access info for " + resolvedAccess.size() + " content packages");
+            if (rejectedToken) logNightbreakTokenRejected();
+            else if (!failedSlugs.isEmpty())
+                Logger.warn("Failed to prefetch access info for " + failedSlugs.size() + " slugs: " + String.join(", ", failedSlugs));
+        });
     }
 
     private static void logNightbreakTokenRejected() {
@@ -724,8 +570,7 @@ public class VersionChecker {
                 ? " (HTTP " + NightbreakAccount.getLastAuthFailureStatus() + ")"
                 : "";
         Logger.warn("The saved account token needs to be updated" + status
-                + ". Get a new token at https://nightbreak.io/account/ and run "
-                + "/nightbreaklogin <token>, then run /em setup again.");
+                + ". Run /nightbreaklogin to link this server again, then run /em setup again.");
     }
 
     public static class VersionCheckerEvents implements Listener {
@@ -733,11 +578,11 @@ public class VersionChecker {
         public void onPlayerLogin(PlayerJoinEvent event) {
 
             if (!event.getPlayer().hasPermission("elitemobs.versionnotification")) return;
-
+            long generation = lifecycleGeneration;
             new BukkitRunnable() {
                 @Override
                 public void run() {
-                    if (!event.getPlayer().isOnline()) return;
+                    if (!isCurrent(generation) || !event.getPlayer().isOnline()) return;
 
                     if (connectionFailed && event.getPlayer().hasPermission("elitemobs.admin")) {
                         event.getPlayer().sendMessage(CommandMessagesConfig.getVersionCheckConnectionWarning());
@@ -752,13 +597,13 @@ public class VersionChecker {
                     NightbreakPluginUpdater.PluginUpdateCheck pluginUpdateCheck = currentPluginUpdateCheck();
                     boolean pluginUpdateAvailable = hasPluginUpdateNotice(pluginUpdateCheck);
                     if (pluginUpdateAvailable && outdatedSnapshot.isEmpty()) {
-                        Logger.sendSimpleMessage(event.getPlayer(), "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
+                        Logger.sendSimpleMessage(event.getPlayer(), NightbreakChatStyle.separator());
                         sendPluginUpdateNotice(event.getPlayer(), pluginUpdateCheck);
-                        Logger.sendSimpleMessage(event.getPlayer(), "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
+                        Logger.sendSimpleMessage(event.getPlayer(), NightbreakChatStyle.separator());
                     }
 
                     if (!outdatedSnapshot.isEmpty()) {
-                        Logger.sendSimpleMessage(event.getPlayer(), "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
+                        Logger.sendSimpleMessage(event.getPlayer(), NightbreakChatStyle.separator());
                         if (pluginUpdateAvailable) {
                             sendPluginUpdateNotice(event.getPlayer(), pluginUpdateCheck);
                             Logger.sendSimpleMessage(event.getPlayer(), "&8&m-----------------------------------------------------");
@@ -803,10 +648,7 @@ public class VersionChecker {
                                     )
                             );
                         }
-                        Logger.sendSimpleMessage(event.getPlayer(), "<g:#8B0000:#CC4400:#DAA520>▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬</g>");
-                    }
-                    if (SHA1Updated) {
-                        event.getPlayer().sendMessage(CommandMessagesConfig.getResourcePackUpdatedMessage());
+                        Logger.sendSimpleMessage(event.getPlayer(), NightbreakChatStyle.separator());
                     }
                 }
             }.runTaskLater(MetadataHandler.PLUGIN, 20L * 3);

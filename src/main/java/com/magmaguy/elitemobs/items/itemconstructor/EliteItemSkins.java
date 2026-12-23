@@ -3,7 +3,6 @@ package com.magmaguy.elitemobs.items.itemconstructor;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.CustomModelsConfig;
 import com.magmaguy.elitemobs.utils.CustomModelAdder;
-import com.magmaguy.elitemobs.versionnotifier.VersionChecker;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.attribute.Attribute;
@@ -130,21 +129,6 @@ public class EliteItemSkins {
     }
 
     /**
-     * Gets the minimum level required for a specific tier.
-     * @param tier The tier to look up
-     * @return The minimum level, or -1 if tier is NONE or not registered
-     */
-    public static int getTierMinLevel(SkinTier tier) {
-        if (tier == SkinTier.NONE) return -1;
-        for (var entry : TIER_THRESHOLDS.entrySet()) {
-            if (entry.getValue() == tier) {
-                return entry.getKey();
-            }
-        }
-        return -1;
-    }
-
-    /**
      * Gets the item model ID for the given material and level.
      * This determines how the item looks in inventory, hand, and for helmets when worn.
      *
@@ -230,68 +214,6 @@ public class EliteItemSkins {
     }
 
     /**
-     * Applies a specific skin tier to an ItemStack, ignoring level.
-     * Useful for admin commands or special items.
-     * Note: Attribute scaling will use the tier's minimum level.
-     *
-     * @param itemStack The item to apply skins to
-     * @param tier The specific tier to apply
-     */
-    public static void applySkinTier(ItemStack itemStack, SkinTier tier) {
-        if (itemStack == null || !tier.hasCustomAssets()) return;
-
-        Material material = itemStack.getType();
-        ItemType itemType = ItemType.fromMaterial(material);
-        if (itemType == null) return;
-
-        if (itemType.hasItemModel()) {
-            String itemModelId = buildItemModelId(tier, itemType);
-            CustomModelAdder.addCustomModel(itemStack, itemModelId);
-        }
-        if (itemType.hasEquipmentModel()) {
-            String equipmentModelId = buildEquipmentModelId(tier);
-            CustomModelAdder.addEquippableModel(itemStack, equipmentModelId);
-        }
-
-        // Apply attribute scaling using the tier's minimum level
-        int tierLevel = getTierMinLevel(tier);
-        if (tierLevel > 0) {
-            applyAttributeScaling(itemStack, tierLevel);
-        }
-    }
-
-    /**
-     * Checks if a material can have custom skins applied.
-     * @param material The material to check
-     * @return true if the material is supported
-     */
-    public static boolean isSupportedMaterial(Material material) {
-        return ItemType.fromMaterial(material) != null;
-    }
-
-    /**
-     * Checks if an item at the given level would receive a custom skin.
-     * @param material The item material
-     * @param level The item level
-     * @return true if a custom skin would be applied
-     */
-    public static boolean wouldApplySkin(Material material, int level) {
-        return getItemModelId(material, level) != null || getEquipmentModelId(material, level) != null;
-    }
-
-    /**
-     * Gets the skin tier name for display purposes.
-     * @param level The item level
-     * @return The tier name (e.g., "Bronze", "Palladium") or "None"
-     */
-    public static String getTierDisplayName(int level) {
-        SkinTier tier = getSkinTier(level);
-        if (tier == SkinTier.NONE) return "None";
-        String id = tier.getId();
-        return id.substring(0, 1).toUpperCase() + id.substring(1);
-    }
-
-    /**
      * Applies attribute scaling to an item based on its level.
      * Weapons get damage and attack speed bonuses.
      * Armor gets armor, toughness, and knockback resistance bonuses.
@@ -303,8 +225,6 @@ public class EliteItemSkins {
     public static void applyAttributeScaling(ItemStack itemStack, int level) {
         if (itemStack == null || level < 1) return;
         if (!CustomModelsConfig.useAttributeScaling) return;
-        // Attribute names changed in 1.21.2 (GENERIC_ARMOR -> ARMOR, etc.)
-        if (VersionChecker.serverVersionOlderThan(21, 2)) return;
 
         Material material = itemStack.getType();
         ItemType itemType = ItemType.fromMaterial(material);

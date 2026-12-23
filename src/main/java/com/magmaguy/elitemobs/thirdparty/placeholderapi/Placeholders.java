@@ -1,14 +1,27 @@
 package com.magmaguy.elitemobs.thirdparty.placeholderapi;
 
 import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatModule;
 import com.magmaguy.elitemobs.economy.EconomyHandler;
+import com.magmaguy.elitemobs.parties.Party;
+import com.magmaguy.elitemobs.parties.PartyMemberDisplay;
+import com.magmaguy.elitemobs.parties.PartyPlaceholderSnapshot;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
+import com.magmaguy.elitemobs.quests.Quest;
+import com.magmaguy.elitemobs.quests.QuestTracking;
+import com.magmaguy.elitemobs.quests.objectives.Objective;
+import com.magmaguy.elitemobs.advancedcombat.CombatHealthFormatter;
 import com.magmaguy.elitemobs.skills.CombatLevelCalculator;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.SkillXPCalculator;
+import com.magmaguy.magmacore.util.ChatColorConverter;
+import me.clip.placeholderapi.PlaceholderAPIPlugin;
 import me.clip.placeholderapi.expansion.PlaceholderExpansion;
-import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
+
+import java.util.List;
+import java.util.Objects;
 
 public class Placeholders extends PlaceholderExpansion {
 
@@ -123,6 +136,13 @@ public class Placeholders extends PlaceholderExpansion {
         if (!PlayerData.isInMemory(player.getUniqueId()) || PlayerData.getPlayerData(player.getUniqueId()) == null)
             return "Uninitialized player data!";
 
+        if (identifier.startsWith("quest_"))
+            return questPlaceholder(player, identifier);
+        if (identifier.startsWith("party_"))
+            return partyPlaceholder(player, identifier);
+        if (identifier.startsWith("class_"))
+            return classPlaceholder(player, identifier);
+
         switch (identifier) {
             case "player_combat_tier":
             case "player_combat_level":
@@ -133,13 +153,7 @@ public class Placeholders extends PlaceholderExpansion {
                 return EconomyHandler.formatCurrency(EconomyHandler.checkCurrency(player.getUniqueId()));
             case "player_top_tier":
             case "player_top_combat_level":
-                int highestLevel = 0;
-                for (Player iteratedPlayer : Bukkit.getOnlinePlayers()) {
-                    int currentLevel = CombatLevelCalculator.calculateCombatLevel(iteratedPlayer.getUniqueId());
-                    if (currentLevel > highestLevel)
-                        highestLevel = currentLevel;
-                }
-                return "" + highestLevel;
+                return "" + CombatLevelCalculator.highestOnlineCombatLevel();
             case "player_kills":
                 return "" + PlayerData.getKills(player.getUniqueId());
             case "player_deaths":
@@ -170,6 +184,12 @@ public class Placeholders extends PlaceholderExpansion {
             case "player_spears_level":
                 return "" + SkillXPCalculator.levelFromTotalXP(
                         PlayerData.getSkillXP(player.getUniqueId(), SkillType.SPEARS));
+            case "player_staves_level":
+                return "" + SkillXPCalculator.levelFromTotalXP(
+                        PlayerData.getSkillXP(player.getUniqueId(), SkillType.STAVES));
+            case "player_wands_level":
+                return "" + SkillXPCalculator.levelFromTotalXP(
+                        PlayerData.getSkillXP(player.getUniqueId(), SkillType.WANDS));
             case "player_armor_level":
                 return "" + SkillXPCalculator.levelFromTotalXP(
                         PlayerData.getSkillXP(player.getUniqueId(), SkillType.ARMOR));
@@ -188,6 +208,120 @@ public class Placeholders extends PlaceholderExpansion {
         // We return null if an invalid placeholder (f.e. %someplugin_placeholder3%)
         // was provided
         return null;
+    }
+
+    /**
+     * Quest placeholders describe the quest the player is tracking, so another scoreboard plugin can show it
+     * with useQuestScoreboards off. Objective lines are the same text as the EliteMobs quest sidebar, which
+     * shows a single turn-in line once every objective is done. Without a tracked quest they are empty.
+     */
+    private static String questPlaceholder(Player player, String identifier) {
+        if (identifier.equals("quest_active_count"))
+            return "" + PlayerData.getQuests(player.getUniqueId()).size();
+        QuestTracking tracking = QuestTracking.getPlayerTrackingQuests().get(player.getUniqueId());
+        Quest quest = tracking == null ? null : tracking.getQuest();
+        switch (identifier) {
+            case "quest_is_tracking":
+                return quest != null ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+            case "quest_tracked_name":
+                return quest == null || quest.getQuestName() == null ? "" : ChatColorConverter.convert(quest.getQuestName());
+            case "quest_tracked_complete":
+                return quest != null && quest.getQuestObjectives().isOver()
+                        ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+        }
+        List<String> lines = quest == null ? List.of() : quest.getQuestObjectives().getScoreboardObjectiveText();
+        if (identifier.equals("quest_tracked_objective_count")) return "" + lines.size();
+        if (!identifier.startsWith("quest_tracked_objective_")) return null;
+
+        // quest_tracked_objective_<n> is a sidebar line; _name, _current and _target are that objective's raw values.
+        String[] parts = identifier.substring("quest_tracked_objective_".length()).split("_", 2);
+        int index;
+        try {
+            index = Integer.parseInt(parts[0]) - 1;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+        if (index < 0) return null;
+        if (parts.length == 1) return index < lines.size() ? ChatColorConverter.convert(lines.get(index)) : "";
+        List<Objective> objectives = quest == null || quest.getQuestObjectives().getObjectives() == null
+                ? List.of()
+                : quest.getQuestObjectives().getObjectives().stream().filter(Objects::nonNull).toList();
+        Objective objective = index < objectives.size() ? objectives.get(index) : null;
+        return switch (parts[1]) {
+            case "name" -> objective == null || objective.getObjectiveName() == null
+                    ? "" : ChatColorConverter.convert(objective.getObjectiveName());
+            case "current" -> objective == null ? "" : "" + objective.getCurrentAmount();
+            case "target" -> objective == null ? "" : "" + objective.getTargetAmount();
+            default -> null;
+        };
+    }
+
+    /**
+     * Party placeholders describe the player's EliteMobs party, so another scoreboard plugin can show it with
+     * sidebarEnabled off in Party.yml. Members are numbered from 1, leader first, like the party sidebar, and
+     * member lines are the same text as that sidebar. They read a main-thread snapshot refreshed every second,
+     * so they are safe from asynchronous scoreboards. Without a party, or past the last member, they are empty.
+     */
+    private static String partyPlaceholder(Player player, String identifier) {
+        PartyPlaceholderSnapshot.PartyView party = PartyPlaceholderSnapshot.get(player.getUniqueId());
+        switch (identifier) {
+            case "party_in_party":
+                return party != null ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+            case "party_size":
+                return party == null ? "0" : "" + party.members().size();
+            case "party_max_size":
+                return "" + Party.MAX_MEMBERS;
+            case "party_leader":
+                return party == null ? "" : party.leader();
+            case "party_members":
+                return party == null ? "" : String.join(", ",
+                        party.members().stream().map(member -> member.state().name()).toList());
+        }
+        if (!identifier.startsWith("party_member_")) return null;
+
+        // party_member_<n> is a member's name; _line is their party sidebar line and the rest are raw values.
+        String[] parts = identifier.substring("party_member_".length()).split("_", 2);
+        int index;
+        try {
+            index = Integer.parseInt(parts[0]) - 1;
+        } catch (NumberFormatException exception) {
+            return null;
+        }
+        if (index < 0) return null;
+        PartyPlaceholderSnapshot.MemberView member =
+                party == null || index >= party.members().size() ? null : party.members().get(index);
+        PartyMemberDisplay.MemberState state = member == null ? null : member.state();
+        if (parts.length == 1) return state == null ? "" : state.name();
+        return switch (parts[1]) {
+            case "line" -> member == null ? "" : member.line();
+            case "health" -> state == null || state.health() == null ? "" : CombatHealthFormatter.format(state.health());
+            case "max_health" ->
+                    state == null || state.maxHealth() == null ? "" : CombatHealthFormatter.format(state.maxHealth());
+            case "lives" -> state == null || state.lives() == null ? "" : "" + state.lives();
+            case "downed" -> state == null ? "" : state.downed()
+                    ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+            case "online" -> state == null ? "" : state.online()
+                    ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+            default -> null;
+        };
+    }
+
+    /**
+     * Class placeholders describe the player's active Advanced Combat class, the same one the overhead label
+     * names, including a class locked for an instance run. They read the progression cache, so they are safe from
+     * asynchronous scoreboards. Without a class, while progression loads, or with Advanced Combat off, they are
+     * empty.
+     */
+    private static String classPlaceholder(Player player, String identifier) {
+        AdvancedCombatModule.ClassIdentity identity = AdvancedCombatModule.activeClassIdentity(player.getUniqueId());
+        return switch (identifier) {
+            case "class_selected" -> identity != null ? PlaceholderAPIPlugin.booleanTrue() : PlaceholderAPIPlugin.booleanFalse();
+            case "class_id" -> identity == null ? "" : identity.id();
+            case "class_name" -> identity == null ? "" : ChatColor.stripColor(ChatColorConverter.convert(identity.name()));
+            case "class_level" -> identity == null ? "" : "" + identity.level();
+            case "class_label" -> identity == null ? "" : ChatColorConverter.convert(identity.label());
+            default -> null;
+        };
     }
 
 }

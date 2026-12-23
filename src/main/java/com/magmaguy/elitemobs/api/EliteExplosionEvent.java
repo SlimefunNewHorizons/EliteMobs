@@ -66,14 +66,29 @@ public class EliteExplosionEvent extends Event implements Cancellable {
     public void visualExplosionEffect(PowersConfigFields powersConfigFields) {
         VisualExplosionEffectType visualExplosionEffectType;
 
-        if (powersConfigFields == null)
+        // Compared without the extension: these powers are now registered as .lua files, and their legacy .yml
+        // names resolve to the same .lua entry through PowersConfig.getPower.
+        String powerName = powersConfigFields == null ? null : powerBaseName(powersConfigFields.getFilename());
+        if (powerName == null)
             visualExplosionEffectType = VisualExplosionEffectType.NORMAL;
-        else if (powersConfigFields.getFilename().equals("ender_dragon_empowered_lightning.yml"))
+        else if (powerName.equals("ender_dragon_empowered_lightning"))
             visualExplosionEffectType = VisualExplosionEffectType.ASCEND;
-        else if (powersConfigFields.getFilename().equalsIgnoreCase("ender_dragon_tornado.yml")) {
+        else if (powerName.equals("ender_dragon_tornado")) {
             visualExplosionEffectType = VisualExplosionEffectType.HIGH_POWER;
         } else
             visualExplosionEffectType = VisualExplosionEffectType.NORMAL;
+
+        //One removal task for the whole explosion instead of one per block: it runs on the same tick and removes the
+        //blocks in the order they were spawned. It is scheduled first so blocks spawned before a failure still go.
+        java.util.List<FallingBlock> fallingBlocks = new java.util.ArrayList<>(blockStates.size());
+        new BukkitRunnable() {
+            @Override
+            public void run() {
+                for (FallingBlock fallingBlock : fallingBlocks)
+                    if (fallingBlock.isValid())
+                        fallingBlock.remove();
+            }
+        }.runTaskLater(MetadataHandler.PLUGIN, 20 * 4);
 
         for (BlockState blockState : blockStates) {
             FallingBlock fallingBlock = blockState.getBlock().getWorld().spawnFallingBlock(blockState.getLocation().add(new Vector(0, 0.2, 0)), blockState.getBlockData());
@@ -95,16 +110,18 @@ public class EliteExplosionEvent extends Event implements Cancellable {
                     fallingBlock.setVelocity(fallingBlock.getLocation().clone().subtract(explosionSourceLocation).toVector().normalize().setY(1).multiply(0.5));
             }
 
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    if (fallingBlock.isValid())
-                        fallingBlock.remove();
-                }
-            }.runTaskLater(MetadataHandler.PLUGIN, 20 * 4);
+            fallingBlocks.add(fallingBlock);
 
             CrashFix.registerVisualFallingBlock(fallingBlock);
         }
+    }
+
+    private static String powerBaseName(String filename) {
+        if (filename == null) return null;
+        String name = filename.toLowerCase(java.util.Locale.ROOT);
+        for (String extension : new String[]{".yml", ".yaml", ".lua"})
+            if (name.endsWith(extension)) return name.substring(0, name.length() - extension.length());
+        return name;
     }
 
     public enum VisualExplosionEffectType {
