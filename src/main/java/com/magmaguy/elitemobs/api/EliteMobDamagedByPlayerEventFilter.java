@@ -954,6 +954,7 @@ public final class EliteMobDamagedByPlayerEventFilter implements Listener {
         }
 
         if (validPlayer) {
+            KillCredit.credit(eliteEntity.getLivingEntity(), player);
             //Time to deal custom damage!
             eliteEntity.addDamager(player, damage, progressionSkillFor(event, player),
                     event.getDamager() instanceof Projectile projectile ? Double.valueOf(ItemTagger.getArrowLoudStrikes(projectile))
