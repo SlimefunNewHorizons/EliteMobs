@@ -77,7 +77,7 @@ public class RotatingRay extends Ray {
         List<Location> samples = new ArrayList<>();
         samples.add(currentSource.clone());
         double step = thickness * 2;
-        for (long index = 1; index <= maxDistance && index * step <= length; index++) {
+        for (double index = 1; index <= maxDistance && index * step <= length; index++) {
             Location sample = source.clone().add(direction.clone().multiply(index * step));
             sample.checkFinite();
             if (!ignoresSolidBlocks && sample.getBlock().getType().isSolid()) break;
