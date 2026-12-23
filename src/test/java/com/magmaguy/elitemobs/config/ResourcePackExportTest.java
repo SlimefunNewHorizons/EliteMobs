@@ -457,7 +457,7 @@ final class ResourcePackExportTest {
         } catch (IOException | UnsupportedOperationException noSymbolicLinks) {
             if (!System.getProperty("os.name").startsWith("Windows")) throw noSymbolicLinks;
         }
-        Process junction = new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+        Process junction = new ProcessBuilder(System.getenv("ComSpec"), "/c", "mklink", "/J", link.toString(), target.toString())
                 .redirectErrorStream(true).start();
         String output = new String(junction.getInputStream().readAllBytes());
         assertEquals(0, junction.waitFor(), output);
