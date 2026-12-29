@@ -9,6 +9,7 @@ import com.magmaguy.elitemobs.collateralminecraftchanges.LightningSpawnBypass;
 import com.magmaguy.elitemobs.combatsystem.CombatDamageContext;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.instanced.MatchInstance;
+import com.magmaguy.elitemobs.instanced.arena.ArenaInstance;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.pathfinding.Navigation;
@@ -744,8 +745,13 @@ public class ScriptAction {
     private void runPlaceBlock(ScriptActionData scriptActionData) {
         getLocationTargets(scriptActionData).forEach(location -> {
             Block block = location.getBlock();
-            if (blueprint.getDuration().getValue() > 0) {
-                EntityTracker.addTemporaryBlock(block, blueprint.getDuration().getValue(), blueprint.getMaterial());
+            int duration = blueprint.getDuration().getValue();
+            if (duration > 0) {
+                ArenaInstance.trackTemporaryBlock(block);
+                EntityTracker.addTemporaryBlock(block, duration, blueprint.getMaterial());
+            } else if (ArenaInstance.isActiveArenaLocation(location)) {
+                Logger.info("Blocked permanent script block placement (" + blueprint.getMaterial().name()
+                        + ") inside active arena from script " + blueprint.getScriptName() + ".");
             } else {
                 block.setType(blueprint.getMaterial());
             }
