@@ -4,6 +4,7 @@ import com.magmaguy.magmacore.util.ParticleNames;
 import com.magmaguy.elitemobs.combatsystem.ScaledCombatRewardResolver;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.instanced.InstanceEffectPolicy;
+import com.magmaguy.elitemobs.instanced.arena.ArenaInstance;
 import com.magmaguy.magmacore.util.TemporaryBlockManager;
 import com.magmaguy.elitemobs.explosionregen.Explosion;
 import com.magmaguy.elitemobs.items.ItemLootShower;
@@ -363,6 +364,14 @@ final class LuaPowerSupport {
         Material material = parseMaterial(materialKey);
         if (material == null) return;
         Block block = location.getBlock();
+        if (duration <= 0 && ArenaInstance.isActiveArenaLocation(location)) {
+            Logger.info("Blocked permanent Lua block placement (" + material.name()
+                    + ") inside active arena from " + definition.getFileName() + ".");
+            return;
+        }
+        if (duration > 0) {
+            ArenaInstance.trackTemporaryBlock(block);
+        }
         TemporaryBlockManager.addTemporaryBlock(block, duration, material, requireAir);
     }
 

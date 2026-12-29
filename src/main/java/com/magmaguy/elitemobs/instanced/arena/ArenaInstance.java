@@ -3,6 +3,7 @@ package com.magmaguy.elitemobs.instanced.arena;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.ArenaCompleteEvent;
 import com.magmaguy.elitemobs.api.ArenaStartEvent;
+import com.magmaguy.elitemobs.api.EliteExplosionEvent;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.api.EliteMobDeathEvent;
 import com.magmaguy.elitemobs.api.internal.RemovalReason;
@@ -10,6 +11,7 @@ import com.magmaguy.elitemobs.config.AdventurersGuildConfig;
 import com.magmaguy.elitemobs.config.ArenasConfig;
 import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.customarenas.CustomArenasConfigFields;
+import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.instanced.MatchInstance;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
@@ -25,13 +27,22 @@ import lombok.Getter;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
+import org.bukkit.World;
+import org.bukkit.block.Block;
+import org.bukkit.block.BlockState;
+import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.entity.EntityChangeBlockEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 
 
 import java.util.*;
@@ -53,19 +64,64 @@ public class ArenaInstance extends MatchInstance {
     // because multiple arenas can live in the same world.
     private static final Map<String, List<CustomArenasConfigFields>> pendingArenas = new ConcurrentHashMap<>();
 
+    // Small margins prevent jitter-teleporting mobs knocked onto an arena wall while still catching escapes.
+    static final double CONTAINMENT_HORIZONTAL_MARGIN = 1.5;
+    static final double CONTAINMENT_VERTICAL_MARGIN = 1.0;
+    // A player within this distance is considered actively engaging or able to reach the mob.
+    static final double PLAYER_COMBAT_DISTANCE = 16.0;
+    // Timeouts before rescuing an unengaged/unreachable mob and, if still unengaged, removing it to unblock the wave.
+    static final long STUCK_TELEPORT_TIMEOUT_MS = 25_000L;
+    static final long STUCK_REMOVE_TIMEOUT_MS = 60_000L;
+
     public static void shutdown() {
+        for (ArenaInstance instance : new ArrayList<>(arenaInstances.values())) {
+            instance.cancelArenaTasks();
+            instance.restoreTemporaryBlocks();
+        }
         arenaInstances.clear();
         pendingArenas.clear();
         containers.clear();
         locks.clear();
     }
 
+    /** Returns the active arena containing {@code location}, or {@code null} if none. */
+    public static ArenaInstance findActiveArenaAt(Location location) {
+        if (location == null || location.getWorld() == null) return null;
+        for (ArenaInstance arenaInstance : arenaInstances.values()) {
+            if (arenaInstance.isBlockProtectionActive() && arenaInstance.isInRegion(location)) {
+                return arenaInstance;
+            }
+        }
+        return null;
+    }
+
+    /** Returns whether {@code location} lies inside an active arena. */
+    public static boolean isActiveArenaLocation(Location location) {
+        return findActiveArenaAt(location) != null;
+    }
+
+    /** Records the original block state before a temporary block is placed inside an active arena. */
+    public static void trackTemporaryBlock(Block block) {
+        if (block == null) return;
+        ArenaInstance arenaInstance = findActiveArenaAt(block.getLocation());
+        if (arenaInstance == null) return;
+        arenaInstance.originalTemporaryBlocks.putIfAbsent(BlockCoord.of(block), block.getBlockData().clone());
+    }
+
     @Getter
     private final HashSet<CustomBossEntity> customBosses = new HashSet<>();
     private final HashSet<Entity> nonEliteMobsEntities = new HashSet<>();
+    private final Map<Object, MobWatchState> mobWatchStates = new IdentityHashMap<>();
+    private final Map<BlockCoord, BlockData> originalTemporaryBlocks = new LinkedHashMap<>();
     private final HashMap<Integer, String> waveMessage = new HashMap<>();
     @Getter
     private final HashMap<Player, Double> roundDamage = new HashMap<>();
+
+    private long stuckTeleportTimeoutMs = STUCK_TELEPORT_TIMEOUT_MS;
+    private long stuckRemoveTimeoutMs = STUCK_REMOVE_TIMEOUT_MS;
+    private BukkitTask watchdogTask;
+    private int waveSpawnTaskId = -1;
+    private int endMatchTaskId = -1;
 
     @Getter
     private CustomArenasConfigFields customArenasConfigFields;
@@ -107,7 +163,6 @@ public class ArenaInstance extends MatchInstance {
 
 
         arenaInstances.put(customArenasConfigFields.getFilename(), this);
-        arenaWatchdog();
         for (String string : customArenasConfigFields.getArenaMessages()) {
             String message = "";
             int wave = 0;
@@ -289,6 +344,7 @@ public class ArenaInstance extends MatchInstance {
         super.startMatch();
         // Damage left over from the previous run must not decide this run's reward eligibility.
         roundDamage.clear();
+        arenaWatchdog();
         new EventCaller(new ArenaStartEvent(this));
         nextWave();
     }
@@ -312,8 +368,10 @@ public class ArenaInstance extends MatchInstance {
             delayBetweenWaves *= 2;
         }
 
+        cancelScheduledTask(waveSpawnTaskId);
         long scheduledRun = runGeneration;
-        Bukkit.getScheduler().scheduleSyncDelayedTask(MetadataHandler.PLUGIN, () -> {
+        waveSpawnTaskId = Bukkit.getScheduler().scheduleSyncDelayedTask(MetadataHandler.PLUGIN, () -> {
+            waveSpawnTaskId = -1;
             if (scheduledRun != runGeneration || arenaState == ArenaState.IDLE) return;
             String title = ArenasConfig.getWaveTitle();
             String subtitle = ArenasConfig.getWaveSubtitle();
@@ -343,26 +401,274 @@ public class ArenaInstance extends MatchInstance {
     }
 
     private void arenaWatchdog() {
-        new BukkitRunnable() {
+        if (watchdogTask != null) {
+            watchdogTask.cancel();
+            watchdogTask = null;
+        }
+        watchdogTask = new BukkitRunnable() {
             @Override
             public void run() {
-                if (arenaState != ArenaState.ACTIVE) return;
-                for (CustomBossEntity customBossEntity : (HashSet<CustomBossEntity>) customBosses.clone())
-                    if (!customBossEntity.exists()) removeBoss(customBossEntity);
-                if (!nonEliteMobsEntities.isEmpty())
-                    for (Entity entity : (HashSet<Entity>) nonEliteMobsEntities.clone())
-                        if (!entity.isValid()) removeBoss(entity);
+                tickWatchdog(System.currentTimeMillis());
             }
         }.runTaskTimer(MetadataHandler.PLUGIN, 0L, 20L);
     }
 
+    void tickWatchdog(long nowMillis) {
+        if (arenaState != ArenaState.ACTIVE) return;
+        long scheduledRun = runGeneration;
+        for (CustomBossEntity customBossEntity : new ArrayList<>(customBosses)) {
+            if (scheduledRun != runGeneration || arenaState != ArenaState.ACTIVE) return;
+            processTrackedMob(
+                    customBossEntity,
+                    customBossEntity.getLivingEntity(),
+                    customBossEntity.exists(),
+                    bossDisplayName(customBossEntity),
+                    () -> safeRemoveCustomBoss(customBossEntity),
+                    () -> removeBoss(customBossEntity),
+                    nowMillis);
+        }
+        for (Entity entity : new ArrayList<>(nonEliteMobsEntities)) {
+            if (scheduledRun != runGeneration || arenaState != ArenaState.ACTIVE) return;
+            processTrackedMob(
+                    entity,
+                    entity,
+                    entity.isValid(),
+                    entity.getType().name(),
+                    () -> safeRemoveEntity(entity),
+                    () -> removeBoss(entity),
+                    nowMillis);
+        }
+        if (scheduledRun == runGeneration) advanceWaveIfCleared();
+    }
+
+    private void processTrackedMob(Object key,
+                                   Entity entity,
+                                   boolean exists,
+                                   String mobName,
+                                   Runnable entityRemover,
+                                   Runnable listRemover,
+                                   long nowMillis) {
+        if (!exists || entity == null || entity.isDead() || !entity.isValid()) {
+            entityRemover.run();
+            listRemover.run();
+            Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave + ": removed invalid/dead mob " + mobName + ".");
+            return;
+        }
+
+        Location loc = entity.getLocation();
+        if (loc == null || loc.getWorld() == null || !isChunkLoaded(loc)) {
+            entityRemover.run();
+            listRemover.run();
+            Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave + ": removed unloaded mob " + mobName + ".");
+            return;
+        }
+
+        MobWatchState state = mobWatchStates.computeIfAbsent(key, ignored ->
+                new MobWatchState(defaultSpawnPoint(key), loc, currentHealth(entity), nowMillis));
+
+        if (!container.contains(loc, CONTAINMENT_HORIZONTAL_MARGIN, CONTAINMENT_VERTICAL_MARGIN)) {
+            Location returnTarget = findSafeReturnLocation(state.spawnPoint, loc);
+            if (returnTarget != null && teleportMob(entity, returnTarget)) {
+                Location updated = entity.getLocation();
+                state.lastPosition = updated == null ? returnTarget.clone() : updated.clone();
+                Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave
+                        + ": returned out-of-bounds mob " + mobName + " to " + formatLocation(returnTarget) + ".");
+            } else {
+                entityRemover.run();
+                listRemover.run();
+                Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave
+                        + ": removed out-of-bounds mob " + mobName + " (no safe return position).");
+            }
+            return;
+        }
+
+        double health = currentHealth(entity);
+        if (health < state.lastHealth) {
+            state.lastCombatActivityMillis = nowMillis;
+            state.rescueTeleportAttempted = false;
+        }
+        state.lastHealth = health;
+
+        if (hasNearbyActivePlayer(loc)) {
+            state.lastCombatActivityMillis = nowMillis;
+            state.rescueTeleportAttempted = false;
+            state.lastPosition = loc.clone();
+            return;
+        }
+
+        state.lastPosition = loc.clone();
+        long idleMillis = nowMillis - state.lastCombatActivityMillis;
+        if (!state.rescueTeleportAttempted && idleMillis >= stuckTeleportTimeoutMs) {
+            Location rescueTarget = findRescueLocationNearPlayer(state.spawnPoint);
+            state.rescueTeleportAttempted = true;
+            if (rescueTarget != null && teleportMob(entity, rescueTarget)) {
+                Location updated = entity.getLocation();
+                state.lastPosition = updated == null ? rescueTarget.clone() : updated.clone();
+                Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave
+                        + ": teleported unreachable mob " + mobName + " to " + formatLocation(rescueTarget) + ".");
+            }
+        } else if (state.rescueTeleportAttempted && idleMillis >= stuckRemoveTimeoutMs) {
+            entityRemover.run();
+            listRemover.run();
+            Logger.info("Arena " + arenaDisplayName() + " wave " + currentWave
+                    + ": removed stuck/unreachable mob " + mobName + " after " + (idleMillis / 1000L) + "s without combat.");
+        }
+    }
+
+    private boolean hasNearbyActivePlayer(Location mobLocation) {
+        double maxDistanceSq = PLAYER_COMBAT_DISTANCE * PLAYER_COMBAT_DISTANCE;
+        for (Player player : players) {
+            if (player == null || !player.isOnline() || player.isDead()) continue;
+            Location playerLoc = player.getLocation();
+            if (playerLoc.getWorld() == null || !playerLoc.getWorld().equals(mobLocation.getWorld())) continue;
+            if (playerLoc.distanceSquared(mobLocation) <= maxDistanceSq) return true;
+        }
+        return false;
+    }
+
+    private Location findSafeReturnLocation(Location spawnPoint, Location currentLocation) {
+        if (isValidLoadedArenaLocation(spawnPoint)) return spawnPoint.clone();
+        Location clamped = container.nearestPositionInside(currentLocation);
+        if (isValidLoadedArenaLocation(clamped)) return clamped;
+        Location start = container.start();
+        if (isValidLoadedArenaLocation(start)) return start;
+        return null;
+    }
+
+    private Location findRescueLocationNearPlayer(Location spawnPoint) {
+        for (Player player : players) {
+            if (player == null || !player.isOnline() || player.isDead()) continue;
+            Location playerLoc = player.getLocation();
+            if (isValidLoadedArenaLocation(playerLoc)) return playerLoc.clone();
+        }
+        if (isValidLoadedArenaLocation(spawnPoint)) return spawnPoint.clone();
+        Location start = container.start();
+        if (isValidLoadedArenaLocation(start)) return start;
+        return null;
+    }
+
+    private boolean isValidLoadedArenaLocation(Location location) {
+        return location != null
+                && location.getWorld() != null
+                && container.contains(location)
+                && isChunkLoaded(location);
+    }
+
+    private boolean isChunkLoaded(Location location) {
+        if (location == null || location.getWorld() == null) return false;
+        return location.getWorld().isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4);
+    }
+
+    private boolean teleportMob(Entity entity, Location target) {
+        try {
+            if (!entity.teleport(target)) return false;
+            Location after = entity.getLocation();
+            return container.contains(after, CONTAINMENT_HORIZONTAL_MARGIN, CONTAINMENT_VERTICAL_MARGIN);
+        } catch (RuntimeException failure) {
+            return false;
+        }
+    }
+
+    private void safeRemoveCustomBoss(CustomBossEntity boss) {
+        try {
+            boss.remove(RemovalReason.ARENA_RESET);
+        } catch (RuntimeException failure) {
+            Logger.warn("Could not remove arena boss: " + failure.getMessage());
+        }
+    }
+
+    private void safeRemoveEntity(Entity entity) {
+        try {
+            entity.remove();
+        } catch (RuntimeException failure) {
+            Logger.warn("Could not remove arena entity: " + failure.getMessage());
+        }
+    }
+
+    private Location defaultSpawnPoint(Object key) {
+        if (key instanceof CustomBossEntity boss) {
+            try {
+                Location spawn = boss.getSpawnLocation();
+                if (spawn != null) return spawn;
+            } catch (RuntimeException ignored) {
+            }
+        }
+        return container.start();
+    }
+
+    private static double currentHealth(Entity entity) {
+        return entity instanceof LivingEntity living ? living.getHealth() : 0.0;
+    }
+
+    private String arenaDisplayName() {
+        return customArenasConfigFields == null ? "arena" : customArenasConfigFields.getFilename();
+    }
+
+    private static String bossDisplayName(CustomBossEntity boss) {
+        if (boss.getCustomBossesConfigFields() != null && boss.getCustomBossesConfigFields().getFilename() != null)
+            return boss.getCustomBossesConfigFields().getFilename();
+        return boss.getName() != null ? boss.getName() : "CustomBoss";
+    }
+
+    private static String formatLocation(Location location) {
+        return String.format(Locale.ROOT, "%.1f,%.1f,%.1f", location.getX(), location.getY(), location.getZ());
+    }
+
+    void recordMobDamage(EliteEntity eliteEntity) {
+        if (eliteEntity == null) return;
+        MobWatchState state = mobWatchStates.get(eliteEntity);
+        if (state != null) {
+            state.lastCombatActivityMillis = System.currentTimeMillis();
+            state.rescueTeleportAttempted = false;
+        }
+    }
+
+    void recordMobDamage(Object mobKey, long nowMillis) {
+        MobWatchState state = mobWatchStates.get(mobKey);
+        if (state != null) {
+            state.lastCombatActivityMillis = nowMillis;
+            state.rescueTeleportAttempted = false;
+        }
+    }
+
+    void setStuckTimeoutsForTest(long teleportTimeoutMs, long removeTimeoutMs) {
+        this.stuckTeleportTimeoutMs = teleportTimeoutMs;
+        this.stuckRemoveTimeoutMs = removeTimeoutMs;
+    }
+
+    void registerTrackedMobForTest(CustomBossEntity boss, Location spawnPoint, long nowMillis) {
+        customBosses.add(boss);
+        mobWatchStates.put(boss, new MobWatchState(spawnPoint, boss.getLocation(), currentHealth(boss.getLivingEntity()), nowMillis));
+    }
+
+    void registerTrackedEntityForTest(Entity entity, Location spawnPoint, long nowMillis) {
+        nonEliteMobsEntities.add(entity);
+        mobWatchStates.put(entity, new MobWatchState(spawnPoint, entity.getLocation(), currentHealth(entity), nowMillis));
+    }
+
+    void setArenaActiveForTest(int wave) {
+        this.currentWave = wave;
+        this.arenaState = ArenaState.ACTIVE;
+    }
+
+    void setArenaCooldownForTest(int wave) {
+        this.currentWave = wave;
+        this.arenaState = ArenaState.COOLDOWN;
+    }
+
     public void removeBoss(CustomBossEntity customBossEntity) {
         customBosses.remove(customBossEntity);
-        if (arenaState == ArenaState.ACTIVE && customBosses.isEmpty() && nonEliteMobsEntities.isEmpty()) nextWave();
+        mobWatchStates.remove(customBossEntity);
+        advanceWaveIfCleared();
     }
 
     public void removeBoss(Entity nonEliteEntity) {
         nonEliteMobsEntities.remove(nonEliteEntity);
+        mobWatchStates.remove(nonEliteEntity);
+        advanceWaveIfCleared();
+    }
+
+    private void advanceWaveIfCleared() {
         if (arenaState == ArenaState.ACTIVE && customBosses.isEmpty() && nonEliteMobsEntities.isEmpty()) nextWave();
     }
 
@@ -406,15 +712,23 @@ public class ArenaInstance extends MatchInstance {
                     Logger.warn("Arena " + getCustomArenasConfigFields().getArenaName() + " failed to spawn boss " + customBossEntity.getCustomBossesConfigFields().getFilename());
                     customBossEntity.remove(RemovalReason.OTHER);
                     return false;
-                } else customBosses.add(customBossEntity);
+                } else {
+                    customBosses.add(customBossEntity);
+                    Location spawnPoint = container.spawnPoint(arenaEntity.getSpawnPointName());
+                    mobWatchStates.put(customBossEntity, new MobWatchState(
+                            spawnPoint, customBossEntity.getLocation(), currentHealth(customBossEntity.getLivingEntity()), System.currentTimeMillis()));
+                }
 
             } else {
                 //MythicMobs integration
                 try {
-                    Entity mythicMob = MythicMobsInterface.spawn(container.spawnPoint(arenaEntity.getSpawnPointName()), arenaEntity.getBossfile(), arenaEntity.getLevel());
-                    if (mythicMob != null && generation == runGeneration && arenaState != ArenaState.IDLE)
+                    Location spawnPoint = container.spawnPoint(arenaEntity.getSpawnPointName());
+                    Entity mythicMob = MythicMobsInterface.spawn(spawnPoint, arenaEntity.getBossfile(), arenaEntity.getLevel());
+                    if (mythicMob != null && generation == runGeneration && arenaState != ArenaState.IDLE) {
                         nonEliteMobsEntities.add(mythicMob);
-                    else {
+                        mobWatchStates.put(mythicMob, new MobWatchState(
+                                spawnPoint, mythicMob.getLocation(), currentHealth(mythicMob), System.currentTimeMillis()));
+                    } else {
                         if (mythicMob != null) mythicMob.remove();
                         Logger.warn("Failed to spawn MythicMobs entity '" + arenaEntity.getBossfile() + "' at spawn point " + arenaEntity.getSpawnPointName() + " with level " + arenaEntity.getLevel() + " because MythicMobs did not recognize the name of the entity!");
                         return false;
@@ -475,8 +789,10 @@ public class ArenaInstance extends MatchInstance {
         } else
             participants.forEach(player -> player.sendTitle(ArenasConfig.getDefeatTitle().replace("$wave", currentWave + ""), ArenasConfig.getDefeatSubtitle().replace("$wave", currentWave + ""), 20, 20 * 10, 20));
 
+        cancelScheduledTask(endMatchTaskId);
         long endingRun = runGeneration;
-        Bukkit.getScheduler().scheduleSyncDelayedTask(MetadataHandler.PLUGIN, () -> {
+        endMatchTaskId = Bukkit.getScheduler().scheduleSyncDelayedTask(MetadataHandler.PLUGIN, () -> {
+            endMatchTaskId = -1;
             if (endingRun == runGeneration) destroyMatch();
         }, customArenasConfigFields.getDelayBetweenWaves());
     }
@@ -525,8 +841,10 @@ public class ArenaInstance extends MatchInstance {
 
     private void clearWave() {
         runGeneration++;
+        cancelArenaTasks();
         arenaState = ArenaState.IDLE;
         currentWave = 0;
+        mobWatchStates.clear();
         for (CustomBossEntity boss : new HashSet<>(customBosses)) {
             try {
                 boss.remove(RemovalReason.ARENA_RESET);
@@ -543,6 +861,65 @@ public class ArenaInstance extends MatchInstance {
             }
         }
         nonEliteMobsEntities.clear();
+        restoreTemporaryBlocks();
+    }
+
+    private boolean isBlockProtectionActive() {
+        return !isDefunct() && (state == InstancedRegionState.ONGOING || arenaState != ArenaState.IDLE);
+    }
+
+    private void restoreTemporaryBlocks() {
+        if (originalTemporaryBlocks.isEmpty()) return;
+        World arenaWorld = container.start().getWorld();
+        if (arenaWorld == null) {
+            originalTemporaryBlocks.clear();
+            return;
+        }
+        for (Map.Entry<BlockCoord, BlockData> entry : originalTemporaryBlocks.entrySet()) {
+            BlockCoord coord = entry.getKey();
+            Block block = arenaWorld.getBlockAt(coord.x(), coord.y(), coord.z());
+            EntityTracker.removeTemporaryBlock(block);
+            if (!block.getBlockData().equals(entry.getValue())) {
+                block.setBlockData(entry.getValue(), false);
+            }
+        }
+        originalTemporaryBlocks.clear();
+    }
+
+    private record BlockCoord(int x, int y, int z) {
+        static BlockCoord of(Block block) {
+            return new BlockCoord(block.getX(), block.getY(), block.getZ());
+        }
+    }
+
+    private void cancelArenaTasks() {
+        if (watchdogTask != null) {
+            watchdogTask.cancel();
+            watchdogTask = null;
+        }
+        cancelScheduledTask(waveSpawnTaskId);
+        waveSpawnTaskId = -1;
+        cancelScheduledTask(endMatchTaskId);
+        endMatchTaskId = -1;
+    }
+
+    private static void cancelScheduledTask(int taskId) {
+        if (taskId != -1) Bukkit.getScheduler().cancelTask(taskId);
+    }
+
+    private static final class MobWatchState {
+        final Location spawnPoint;
+        Location lastPosition;
+        double lastHealth;
+        long lastCombatActivityMillis;
+        boolean rescueTeleportAttempted;
+
+        MobWatchState(Location spawnPoint, Location lastPosition, double lastHealth, long nowMillis) {
+            this.spawnPoint = spawnPoint == null ? null : spawnPoint.clone();
+            this.lastPosition = lastPosition == null ? null : lastPosition.clone();
+            this.lastHealth = lastHealth;
+            this.lastCombatActivityMillis = nowMillis;
+        }
     }
 
     private enum ArenaState {
@@ -565,6 +942,68 @@ public class ArenaInstance extends MatchInstance {
             if (PlayerData.getMatchInstance(event.getPlayer()) == null) return;
             if (!(PlayerData.getMatchInstance(event.getPlayer()) instanceof ArenaInstance arenaInstance)) return;
             arenaInstance.getRoundDamage().merge(event.getPlayer(), event.getDamage(), Double::sum);
+            arenaInstance.recordMobDamage(event.getEliteMobEntity());
+        }
+
+        @EventHandler(ignoreCancelled = true, priority = EventPriority.LOWEST)
+        public void onEntityChangeBlock(EntityChangeBlockEvent event) {
+            if (event.getEntity() instanceof Player) return;
+            ArenaInstance arena = findActiveArenaAt(event.getBlock().getLocation());
+            if (arena == null) return;
+            event.setCancelled(true);
+            Logger.info("Blocked entity block change (" + event.getEntity().getType().name()
+                    + " -> " + event.getTo().name() + ") inside active arena "
+                    + arena.getCustomArenasConfigFields().getFilename() + ".");
+        }
+
+        @EventHandler(ignoreCancelled = true, priority = EventPriority.LOW)
+        public void onEntityExplode(EntityExplodeEvent event) {
+            if (event.getEntity() instanceof Player) return;
+            int removed = stripActiveArenaBlocks(event.blockList());
+            if (removed > 0) {
+                Logger.info("Blocked " + removed + " block(s) from entity explosion ("
+                        + event.getEntity().getType().name() + ") inside active arena.");
+            }
+        }
+
+        @EventHandler(ignoreCancelled = true, priority = EventPriority.LOW)
+        public void onBlockExplode(BlockExplodeEvent event) {
+            int removed = stripActiveArenaBlocks(event.blockList());
+            if (removed > 0) {
+                Logger.info("Blocked " + removed + " block(s) from block explosion inside active arena.");
+            }
+        }
+
+        @EventHandler(ignoreCancelled = true, priority = EventPriority.LOW)
+        public void onEliteExplosion(EliteExplosionEvent event) {
+            int removed = 0;
+            Iterator<BlockState> iterator = event.getBlockStates().iterator();
+            while (iterator.hasNext()) {
+                BlockState state = iterator.next();
+                if (state != null && isActiveArenaLocation(state.getLocation())) {
+                    iterator.remove();
+                    removed++;
+                }
+            }
+            if (removed > 0) {
+                if (event.getBlockStates().isEmpty()) {
+                    event.setCancelled(true);
+                }
+                Logger.info("Blocked " + removed + " block(s) from elite explosion inside active arena.");
+            }
+        }
+
+        private static int stripActiveArenaBlocks(List<Block> blocks) {
+            int removed = 0;
+            Iterator<Block> iterator = blocks.iterator();
+            while (iterator.hasNext()) {
+                Block block = iterator.next();
+                if (block != null && isActiveArenaLocation(block.getLocation())) {
+                    iterator.remove();
+                    removed++;
+                }
+            }
+            return removed;
         }
     }
 

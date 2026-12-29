@@ -70,11 +70,73 @@ public final class ArenaContainer {
     }
 
     public boolean contains(Location location) {
-        if (location == null || !Objects.equals(start.getWorld(), location.getWorld())) return false;
-        if (cylinder != null) return cylinder.contains(location);
-        return between(location.getX(), corner1.getX(), corner2.getX())
-                && between(location.getY(), corner1.getY(), corner2.getY())
-                && between(location.getZ(), corner1.getZ(), corner2.getZ());
+        return contains(location, 0.0, 0.0);
+    }
+
+    /**
+     * Checks whether {@code location} is inside the arena bounds expanded by the given margins.
+     * Used by the arena watchdog so mobs knocked onto a wall are not jitter-teleported while
+     * mobs that escape outside the arena are still caught.
+     */
+    public boolean contains(Location location, double horizontalMargin, double verticalMargin) {
+        if (location == null || location.getWorld() == null || !Objects.equals(start.getWorld(), location.getWorld()))
+            return false;
+        if (cylinder != null && horizontalMargin == 0.0 && verticalMargin == 0.0)
+            return cylinder.contains(location);
+        double minY = Math.min(corner1.getY(), corner2.getY()) - verticalMargin;
+        double maxY = Math.max(corner1.getY(), corner2.getY()) + verticalMargin;
+        if (location.getY() < minY || location.getY() > maxY) return false;
+        if (cylinder != null) {
+            double centerX = (corner1.getX() + corner2.getX()) / 2.0;
+            double centerZ = (corner1.getZ() + corner2.getZ()) / 2.0;
+            double radius = Math.max(0.0, Math.abs(corner1.getX() - corner2.getX()) / 2.0 + horizontalMargin);
+            double dx = location.getX() - centerX;
+            double dz = location.getZ() - centerZ;
+            return dx * dx + dz * dz <= radius * radius;
+        }
+        double minX = Math.min(corner1.getX(), corner2.getX()) - horizontalMargin;
+        double maxX = Math.max(corner1.getX(), corner2.getX()) + horizontalMargin;
+        double minZ = Math.min(corner1.getZ(), corner2.getZ()) - horizontalMargin;
+        double maxZ = Math.max(corner1.getZ(), corner2.getZ()) + horizontalMargin;
+        return location.getX() >= minX && location.getX() <= maxX
+                && location.getZ() >= minZ && location.getZ() <= maxZ;
+    }
+
+    /**
+     * Returns the nearest position strictly inside this container's bounds, or {@link #start()}
+     * when {@code location} is null or in another world.
+     */
+    public Location nearestPositionInside(Location location) {
+        if (location == null || location.getWorld() == null || !Objects.equals(start.getWorld(), location.getWorld()))
+            return start.clone();
+        double minY = Math.min(corner1.getY(), corner2.getY());
+        double maxY = Math.max(corner1.getY(), corner2.getY());
+        double y = (maxY - minY >= 1.5)
+                ? clamp(location.getY(), minY + 0.5, maxY - 1.0)
+                : (minY + maxY) / 2.0;
+        double x = location.getX();
+        double z = location.getZ();
+        if (cylinder != null) {
+            double centerX = (corner1.getX() + corner2.getX()) / 2.0;
+            double centerZ = (corner1.getZ() + corner2.getZ()) / 2.0;
+            double safeRadius = Math.max(0.0, Math.abs(corner1.getX() - corner2.getX()) / 2.0 - 0.5);
+            double dx = x - centerX;
+            double dz = z - centerZ;
+            double distSq = dx * dx + dz * dz;
+            if (distSq > safeRadius * safeRadius && distSq > 0.0) {
+                double scale = safeRadius / Math.sqrt(distSq);
+                x = centerX + dx * scale;
+                z = centerZ + dz * scale;
+            }
+        } else {
+            double minX = Math.min(corner1.getX(), corner2.getX());
+            double maxX = Math.max(corner1.getX(), corner2.getX());
+            double minZ = Math.min(corner1.getZ(), corner2.getZ());
+            double maxZ = Math.max(corner1.getZ(), corner2.getZ());
+            x = (maxX - minX >= 1.0) ? clamp(x, minX + 0.5, maxX - 0.5) : (minX + maxX) / 2.0;
+            z = (maxZ - minZ >= 1.0) ? clamp(z, minZ + 0.5, maxZ - 0.5) : (minZ + maxZ) / 2.0;
+        }
+        return new Location(start.getWorld(), x, y, z, location.getYaw(), location.getPitch());
     }
 
     public boolean availableTo(MatchInstance run) { return lock.availableTo(run); }
@@ -82,7 +144,7 @@ public final class ArenaContainer {
     public boolean acquire(MatchInstance run) { return lock.acquire(run); }
     public void release(MatchInstance run) { lock.release(run); }
 
-    private static boolean between(double value, double a, double b) {
-        return value >= Math.min(a, b) && value <= Math.max(a, b);
+    private static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
     }
 }
