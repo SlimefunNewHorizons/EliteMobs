@@ -15,31 +15,44 @@ import static org.bukkit.Material.*;
 
 public class MaterialGenerator {
 
-    private static final ArrayList<Material> validProceduralMaterials = new ArrayList();
+    private static final ArrayList<Material> validProceduralMaterials = new ArrayList<>();
 
-    public static Material generateMaterial(Material material) {
-
-        return material;
-
+    public static ProceduralItemType generateItemType(double itemTier) {
+        return chooseItemType(materialsForTier(itemTier));
     }
 
-    /**
-     * Generates a random material from all valid procedural materials, ignoring tier restrictions.
-     * Used by the skill-based shop system to first pick a material, then determine level based on player's skill.
-     *
-     * @return A random valid material, or null if none available
-     */
-    public static Material generateRandomMaterial() {
+    /** A contributor may qualify for materials a lower-level voter cannot roll yet. */
+    public static ProceduralItemType forRecipient(ProceduralItemType rolled, int tier) {
+        if (rolled.magicSkill() != null) return rolled;
+        var eligible = materialsForTier(tier);
+        if (eligible.contains(rolled.material())) return rolled;
+        String name = rolled.material().name();
+        int separator = name.indexOf('_');
+        if (separator > 0) {
+            String suffix = name.substring(separator);
+            var equivalent = eligible.stream().filter(material -> material.name().endsWith(suffix))
+                    .max(java.util.Comparator.comparingDouble(CombatSystem::getMaterialTier));
+            if (equivalent.isPresent()) return ProceduralItemType.vanilla(equivalent.get());
+        }
+        return chooseItemType(eligible);
+    }
+
+    public static ProceduralItemType generateRandomItemType() {
         if (validProceduralMaterials.isEmpty()) initializeValidProceduralMaterials();
-        if (validProceduralMaterials.isEmpty()) return null;
-        return validProceduralMaterials.get(ThreadLocalRandom.current().nextInt(validProceduralMaterials.size()));
+        return chooseItemType(validProceduralMaterials);
     }
 
-    public static Material generateMaterial(double itemTier) {
+    private static ProceduralItemType chooseItemType(List<Material> materials) {
+        List<ProceduralItemType> types = new ArrayList<>(materials.size() + 2);
+        for (Material material : materials) types.add(ProceduralItemType.vanilla(material));
+        if (ProceduralItemType.STAFF.isAvailable()) types.add(ProceduralItemType.STAFF);
+        if (ProceduralItemType.WAND.isAvailable()) types.add(ProceduralItemType.WAND);
+        return types.isEmpty() ? null : types.get(ThreadLocalRandom.current().nextInt(types.size()));
+    }
 
-        List<Material> localValidMaterials = (List<Material>) validProceduralMaterials.clone();
-
-        if (localValidMaterials.isEmpty()) initializeValidProceduralMaterials();
+    private static List<Material> materialsForTier(double itemTier) {
+        if (validProceduralMaterials.isEmpty()) initializeValidProceduralMaterials();
+        List<Material> localValidMaterials = new ArrayList<>(validProceduralMaterials);
 
         if (itemTier < CombatSystem.DIAMOND_TIER_LEVEL + ItemSettingsConfig.getMinimumProcedurallyGeneratedDiamondLootLevelPlusSeven())
             localValidMaterials.remove(TRIDENT);
@@ -136,9 +149,7 @@ public class MaterialGenerator {
             } catch (NoSuchFieldError ignored) {}
         }
 
-        if (localValidMaterials.isEmpty()) return null;
-
-        return localValidMaterials.get(ThreadLocalRandom.current().nextInt(localValidMaterials.size()));
+        return localValidMaterials;
 
     }
 
@@ -149,18 +160,20 @@ public class MaterialGenerator {
         if (ProceduralItemGenerationSettingsConfig.getValidMaterials().isEmpty()) {
             ProceduralItemGenerationSettingsConfig.getInstance().cacheMaterials();
             if (ProceduralItemGenerationSettingsConfig.getValidMaterials().isEmpty()) {
-                Logger.warn("No valid materials detected for the procedural item settings. If you are trying to disable" +
+                if (!ProceduralItemGenerationSettingsConfig.isStavesEnabled()
+                        && !ProceduralItemGenerationSettingsConfig.isWandsEnabled())
+                    Logger.warn("No valid materials detected for the procedural item settings. If you are trying to disable" +
                         " them, use the 'dropProcedurallyGeneratedItems' option instead. Warn the developer.");
                 return;
             }
         }
 
         for (String string : ProceduralItemGenerationSettingsConfig.getValidMaterials()) {
-            try {
-                validProceduralMaterials.add(getMaterial(string));
-            } catch (Exception e) {
+            Material material = getMaterial(string);
+            if (material != null && material.isItem() && !material.isAir())
+                validProceduralMaterials.add(material);
+            else
                 Logger.info("Invalid material type detected: " + string);
-            }
         }
 
     }

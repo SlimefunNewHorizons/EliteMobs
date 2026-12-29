@@ -59,7 +59,8 @@ public class SteadyAimSkill extends SkillBonus implements ConditionalSkill {
         return scaled(BASE_BONUS, 0.003, skillLevel); // 25% base + 0.3% per level -> 1.40x at level 50
     }
 
-    public double calculateBonus(Player player, int skillLevel) {
+    @Override
+    public double getConditionalBonus(Player player, int skillLevel) {
         Long stillSince = standingStillSince.get(player.getUniqueId());
         if (stillSince == null) return 0;
         long standTime = System.currentTimeMillis() - stillSince;
@@ -67,19 +68,6 @@ public class SteadyAimSkill extends SkillBonus implements ConditionalSkill {
         // Bonus increases with time standing still, capped at 3 seconds
         double timeBonus = Math.min((standTime - STAND_TIME_REQUIRED) / 1500.0, 2.0);
         return getConditionalBonus(skillLevel) * (1 + timeBonus);
-    }
-
-    /**
-     * Simulates the player standing still for testing purposes.
-     * Sets the standingStillSince timestamp to the given duration ago.
-     */
-    public static void simulateStationary(UUID uuid, long durationMs) {
-        standingStillSince.put(uuid, System.currentTimeMillis() - durationMs);
-    }
-
-    @Override
-    public TestStrategy getTestStrategy() {
-        return TestStrategy.CONDITION_SETUP;
     }
 
     @Override

@@ -5,6 +5,7 @@ import com.magmaguy.elitemobs.config.EconomySettingsConfig;
 import com.magmaguy.elitemobs.config.customarenas.CustomArenasConfig;
 import com.magmaguy.elitemobs.config.customarenas.CustomArenasConfigFields;
 import com.magmaguy.elitemobs.config.menus.MenusConfigFields;
+import com.magmaguy.elitemobs.items.ItemDisplayNames;
 import com.magmaguy.elitemobs.items.customloottable.*;
 import com.magmaguy.elitemobs.quests.objectives.*;
 import com.magmaguy.elitemobs.quests.rewards.QuestReward;
@@ -14,7 +15,6 @@ import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,11 +60,12 @@ public class CustomQuestMenuConfig extends MenusConfigFields {
     private static String objectivesLine;
     @Getter
     private static String rewardsLine;
-    private static String turnedInHoverLines;
     private static String killQuestDefaultSummaryLine;
     private static String fetchQuestDefaultSummaryLine;
     private static String dialogQuestDefaultSummaryLine;
     private static String arenaQuestDefaultSummaryLine;
+    private static String classUnlockQuestDefaultSummaryLine;
+    @Getter
     private static String rewardsDefaultSummaryLine;
     @Getter
     private static boolean useQuestTracking;
@@ -82,6 +83,8 @@ public class CustomQuestMenuConfig extends MenusConfigFields {
             newString = dialogQuestDefaultSummaryLine.replace("$location", safeString(((DialogObjective) objective).getTargetLocation()));
         else if (objective instanceof CustomFetchObjective)
             newString = fetchQuestDefaultSummaryLine;
+        else if (objective instanceof ClassUnlockObjective)
+            newString = classUnlockQuestDefaultSummaryLine;
         else if (objective instanceof ArenaObjective) {
             String arenaFilename = ((ArenaObjective) objective).getArenaFilename();
             CustomArenasConfigFields arenaFields = CustomArenasConfig.getCustomArena(arenaFilename);
@@ -100,30 +103,26 @@ public class CustomQuestMenuConfig extends MenusConfigFields {
     public static List<TextComponent> getRewardsDefaultSummaryLine(QuestReward questReward) {
         List<TextComponent> textComponent = new ArrayList<>();
         if (questReward.getCustomLootTable() == null) return textComponent;
+        if (questReward.hasChoices()) {
+            var table = questReward.getCustomLootTable();
+            String summary = QuestRewardMenuConfig.summary;
+            if (table.getRewardChoiceChance() < 1)
+                summary = QuestRewardMenuConfig.chanceSummary.replace("$chance", java.math.BigDecimal
+                        .valueOf(table.getRewardChoiceChance()).movePointRight(2).stripTrailingZeros().toPlainString());
+            textComponent.add(new TextComponent(summary.replace("$count", String.valueOf(table.getRewardChoices()))));
+        }
         for (CustomLootEntry customLootEntry : questReward.getCustomLootTable().getEntries()) {
             ItemStack itemStack = null;
             if (customLootEntry instanceof EliteCustomLootEntry)
                 itemStack = ((EliteCustomLootEntry) customLootEntry).generateItemStack(questReward.getRewardLevel(), Bukkit.getPlayer(questReward.getPlayerUUID()), null);
             else if (customLootEntry instanceof ItemStackCustomLootEntry)
                 itemStack = ((ItemStackCustomLootEntry) customLootEntry).generateItemStack();
-            if (itemStack != null) {
-                ItemMeta itemMeta = itemStack.getItemMeta();
-                String rewardName = itemMeta != null && itemMeta.getDisplayName() != null && !itemMeta.getDisplayName().isEmpty() ?
-                        itemMeta.getDisplayName() :
-                        itemStack.getType().toString().replace("_", " ");
-                textComponent.add(new TextComponent(rewardsDefaultSummaryLine
-                        .replace("$amount", customLootEntry.getAmount() + "")
-                        .replace("$rewardName", rewardName)
-                        .replace("$chance", (int) (customLootEntry.getChance() * 100) + "")));
-                continue;
-            }
-
-            if (customLootEntry instanceof VanillaCustomLootEntry)
+            else if (customLootEntry instanceof VanillaCustomLootEntry)
                 itemStack = ((VanillaCustomLootEntry) customLootEntry).generateItemStack();
             if (itemStack != null) {
                 textComponent.add(new TextComponent(rewardsDefaultSummaryLine
                         .replace("$amount", customLootEntry.getAmount() + "")
-                        .replace("$rewardName", itemStack.getType().toString().replace("_", " "))
+                        .replace("$rewardName", ItemDisplayNames.of(itemStack))
                         .replace("$chance", (int) (customLootEntry.getChance() * 100) + "")));
                 continue;
             }
@@ -178,19 +177,18 @@ public class CustomQuestMenuConfig extends MenusConfigFields {
         completedHoverLines = ConfigurationEngine.setString(file, fileConfiguration, "completedHoverLines", "&aClick to turn quest in!", true);
         completedCommandLines = ConfigurationEngine.setString(file, fileConfiguration, "completedCommandLines", "/em quest complete $questID", false);
 
-        turnedInHoverLines = ConfigurationEngine.setString(file, fileConfiguration, "turnedInHoverLines", "&8Already turned in!", true);
-
         objectivesLine = ConfigurationEngine.setString(file, fileConfiguration, "objectivesLine", "&c&lObjectives:", true);
         killQuestDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "killQuestDefaultSummaryLine", "&c➤Kill $name:$color$current&0/$color$target", true);
         fetchQuestDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "fetchQuestDefaultSummaryLine", "&c➤Get $name:$color&$current&0/$color$target", true);
         dialogQuestDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "dialogQuestDefaultSummaryLine", "&c➤Go talk to $name $location", true);
         arenaQuestDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "arenaQuestDefaultSummaryLine", "&c➤Complete $arenaName", true);
+        classUnlockQuestDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "classUnlockQuestDefaultSummaryLine", "&c➤Unlock $name", true);
 
         rewardsLine = ConfigurationEngine.setString(file, fileConfiguration, "rewardsLine", "&2&lRewards:", true);
         rewardsDefaultSummaryLine = ConfigurationEngine.setString(file, fileConfiguration, "rewardsDefaultSummaryLine", "&2➤$amountx $rewardName &8($chance%)", true);
 
         ongoingColorCode = ConfigurationEngine.setString(file, fileConfiguration, "ongoingQuestColorCode", "&c", false);
-        completedColorCode = ConfigurationEngine.setString(file, fileConfiguration, "ongoingQuestColorCode", "&2", false);
+        completedColorCode = ConfigurationEngine.setString(file, fileConfiguration, "completedQuestColorCode", "&2", false);
 
     }
 

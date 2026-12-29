@@ -8,10 +8,9 @@ import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfig;
 import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfigFields;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
-import com.magmaguy.elitemobs.mobconstructor.PersistentMovingEntity;
-import com.magmaguy.elitemobs.mobconstructor.PersistentObject;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.transitiveblocks.TransitiveBlock;
 import com.magmaguy.elitemobs.pathfinding.Navigation;
+import com.magmaguy.elitemobs.pathfinding.patrol.PatrolService;
 import com.magmaguy.elitemobs.powers.specialpowers.SpiritWalkSupport;
 import com.magmaguy.elitemobs.utils.ConfigurationLocation;
 import com.magmaguy.magmacore.util.AttributeManager;
@@ -21,21 +20,27 @@ import lombok.Getter;
 import lombok.Setter;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
 
 import javax.annotation.Nullable;
-import java.io.File;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
-public class RegionalBossEntity extends CustomBossEntity implements PersistentObject, PersistentMovingEntity {
+public class RegionalBossEntity extends CustomBossEntity {
 
     private static final ArrayListMultimap<CustomBossesConfigFields, RegionalBossEntity> regionalBossesFromConfigFields = ArrayListMultimap.create();
+    // Saved spawn points in worlds that are not loaded. They become holders when their world loads.
+    private static final PendingRegionalSpawns pendingSpawns = new PendingRegionalSpawns();
+    // Boss files that lost a holder to permanentlyRemove. The holder leaves the registry, so these keep the file in
+    // the save loop even when no holder of it remains, and the removed point is written out of spawnLocations.
+    private static final Set<CustomBossesConfigFields> ownersWithRemovedHolders = new LinkedHashSet<>();
     @Getter
     private final double leashRadius;
     //Format: worldName,x,y,z,pitch,yaw:unixTimeForRespawn
@@ -55,6 +60,8 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
     @Getter
     private boolean removed = false;
     private BukkitTask respawnTask = null;
+    private long respawnGeneration;
+    private boolean freshEncounterPending;
 
     public RegionalBossEntity(CustomBossesConfigFields customBossesConfigFields, String rawString) {
         super(customBossesConfigFields);
@@ -62,8 +69,6 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
         this.rawLocationString = rawString.split(":")[0];
         this.respawnCoolDownInMinutes = customBossesConfigFields.getSpawnCooldown();
         this.leashRadius = customBossesConfigFields.getLeashRadius();
-        this.onSpawnTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnSpawnBlockStates(), customBossesConfigFields.getFilename());
-        this.onRemoveTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnRemoveBlockStates(), customBossesConfigFields.getFilename());
 
         regionalBossesFromConfigFields.put(customBossesConfigFields, this);
 
@@ -82,10 +87,6 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
 
     public RegionalBossEntity(CustomBossesConfigFields customBossesConfigFields, Location location, boolean permanent, boolean persistent) {
         super(customBossesConfigFields);
-        this.onSpawnTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnSpawnBlockStates(), customBossesConfigFields.getFilename());
-        this.onRemoveTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnRemoveBlockStates(), customBossesConfigFields.getFilename());
-        this.onSpawnTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnSpawnBlockStates(), customBossesConfigFields.getFilename());
-        this.onRemoveTransitiveBlocks = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnRemoveBlockStates(), customBossesConfigFields.getFilename());
         super.setPersistent(persistent);
         super.spawnLocation = location;
         this.leashRadius = customBossesConfigFields.getLeashRadius();
@@ -113,8 +114,66 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
         return new RegionalBossEntity(thisCustomBossConfigurationField, spawnLocation, true, true);
     }
 
+    /**
+     * Starts one saved spawn point of a regional boss file. A point in a loaded world becomes a holder right away.
+     * A point in a world that isn't loaded waits as its raw string until that world loads, because a holder parses
+     * the boss's powers, scripts and transitive blocks, and a server can carry tens of thousands of points for
+     * worlds it never loads.
+     */
+    public static void initializeSpawn(CustomBossesConfigFields customBossesConfigFields, String rawString) {
+        if (Bukkit.getWorld(PendingRegionalSpawns.worldName(rawString)) == null) {
+            pendingSpawns.add(customBossesConfigFields, rawString);
+            return;
+        }
+        new RegionalBossEntity(customBossesConfigFields, rawString).initialize();
+    }
+
+    /**
+     * Turns the points waiting for this world into holders. Both world-load paths reach this through
+     * {@link com.magmaguy.elitemobs.mobconstructor.PersistentObjectHandler#loadWorld(World)}; the drain removes the
+     * points first, so a second call for the same world builds nothing.
+     */
+    public static void materializePendingSpawns(World world) {
+        for (Map.Entry<CustomBossesConfigFields, List<String>> entry : pendingSpawns.drain(world.getName()).entrySet())
+            for (String rawString : entry.getValue())
+                try {
+                    new RegionalBossEntity(entry.getKey(), rawString).initializeAfterWorldLoad();
+                } catch (RuntimeException failure) {
+                    // Keep the point in the file rather than losing it with a broken holder.
+                    pendingSpawns.add(entry.getKey(), rawString);
+                    Logger.warn("Rejected regional boss " + entry.getKey().getFilename() + " at " + rawString
+                            + ": " + failure.getMessage());
+                }
+    }
+
+    public static int getPendingSpawnCount() {
+        return pendingSpawns.size();
+    }
+
+    /** What /em respawn all does to points in unloaded worlds: they spawn as soon as their world loads. */
+    public static void clearPendingRespawnTimers() {
+        for (CustomBossesConfigFields fields : pendingSpawns.clearRespawnTimers())
+            fields.setFilesOutOfSync(true);
+    }
+
+    /** Every saved spawn point of a boss file: live holders, then the points still waiting for their world. */
+    public static List<String> getPersistedSpawnLocations(CustomBossesConfigFields customBossesConfigFields) {
+        List<String> locations = new ArrayList<>();
+        for (RegionalBossEntity boss : regionalBossesFromConfigFields.get(customBossesConfigFields))
+            if (!boss.removed) locations.add(boss.rawString);
+        locations.addAll(pendingSpawns.of(customBossesConfigFields));
+        return locations;
+    }
+
     public static void regionalBossesShutdown() {
         regionalBossesFromConfigFields.clear();
+        pendingSpawns.clear();
+        ownersWithRemovedHolders.clear();
+    }
+
+    /** Whether a holder of this boss file was permanently removed this session, so its file must be saved from the registry. */
+    public static boolean hasRemovedHolders(CustomBossesConfigFields customBossesConfigFields) {
+        return ownersWithRemovedHolders.contains(customBossesConfigFields);
     }
 
     public static List<RegionalBossEntity> getRegionalBossEntities(CustomBossesConfigFields customBossesConfigFields) {
@@ -135,28 +194,28 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
     }
 
     public static void save() {
-        for (CustomBossesConfigFields customBossesConfigFields : regionalBossesFromConfigFields.keySet()) {
-            if (!customBossesConfigFields.isFilesOutOfSync()) continue;
-            customBossesConfigFields.setFilesOutOfSync(false);
-            List<String> spawnLocations = new ArrayList<>();
-            for (RegionalBossEntity regionalBossEntity : regionalBossesFromConfigFields.get(customBossesConfigFields))
-                if (!regionalBossEntity.removed)
-                    spawnLocations.add(regionalBossEntity.rawString);
-            customBossesConfigFields.getFileConfiguration().set("spawnLocations", spawnLocations);
-            //Serialize on the main thread so nothing off-thread ever touches the live FileConfiguration;
-            //only the resulting string is written to disk asynchronously.
-            String yaml = customBossesConfigFields.getFileConfiguration().saveToString();
-            File file = customBossesConfigFields.getFile();
-            String configName = customBossesConfigFields.getFileConfiguration().getName();
-            Bukkit.getScheduler().runTaskAsynchronously(MetadataHandler.PLUGIN, () -> {
-                synchronized (customBossesConfigFields) {
-                    try {
-                        Files.writeString(file.toPath(), yaml, StandardCharsets.UTF_8);
-                    } catch (Exception ex) {
-                        Logger.warn("Failed to save respawn timer for " + configName + " !");
-                    }
-                }
-            });
+        save(false);
+    }
+
+    /** Flushes inline after Bukkit stops accepting this plugin's scheduled work. */
+    public static void flushOnShutdown() {
+        save(true);
+    }
+
+    private static void save(boolean flush) {
+        Set<CustomBossesConfigFields> owners = new LinkedHashSet<>(regionalBossesFromConfigFields.keySet());
+        owners.addAll(pendingSpawns.owners());
+        owners.addAll(ownersWithRemovedHolders);
+        for (CustomBossesConfigFields fields : owners) {
+            if (!fields.isFilesOutOfSync()) continue;
+            List<String> locations = getPersistedSpawnLocations(fields);
+            try {
+                fields.saveRegionalSpawnLocations(locations, flush);
+            } catch (RuntimeException failure) {
+                Logger.warn("Failed to save regional state for " + fields.getFilename() + ": " + failure.getMessage());
+                // A failed file must not prevent other saves or unrelated shutdown cleanup.
+                if (flush) Logger.warn("Unsaved spawnLocations for " + fields.getFilename() + ": " + locations);
+            }
         }
     }
 
@@ -171,6 +230,21 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
         return new ArrayList<>(regionalBossesFromConfigFields.values());
     }
 
+    public String getConfigurationLocationString() {
+        return rawString;
+    }
+
+    /** Moves this live actor between config ownership buckets so the periodic saver cannot undo a fork. */
+    public void rebindPatrolConfig(CustomBossesConfigFields fields) {
+        CustomBossesConfigFields previous = getCustomBossesConfigFields();
+        regionalBossesFromConfigFields.remove(previous, this);
+        // A patrol fork inherits the same boss definition. Do not rebuild powers or combat state.
+        customBossesConfigFields = Objects.requireNonNull(fields, "fields");
+        regionalBossesFromConfigFields.put(fields, this);
+        previous.setFilesOutOfSync(true);
+        fields.setFilesOutOfSync(true);
+    }
+
     @Nullable
     public static RegionalBossEntity createTemporaryRegionalBossEntity(String filename, Location spawnLocation) {
         CustomBossesConfigFields customBossesConfigFields = CustomBossesConfig.getCustomBoss(filename);
@@ -181,7 +255,7 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
 
     public static RegionalBossEntity createPermanentRegionalBossEntity(CustomBossesConfigFields customBossesConfigFields, Location spawnLocation) {
         RegionalBossEntity regionalBossEntity = new RegionalBossEntity(customBossesConfigFields, spawnLocation, true, true);
-        regionalBossEntity.initialize();
+        regionalBossEntity.queueSpawn(false);
         return regionalBossEntity;
     }
 
@@ -195,33 +269,76 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
         }
         customBossesConfigFields.setFilesOutOfSync(true);
         rawString = ConfigurationLocation.deserialize(spawnLocation);
+        rawLocationString = rawString;
+        unixRespawnTime = 0;
     }
 
     public void initialize() {
-        queueSpawn(false);
+        queueSpawn(RegionalBossSpawnPolicy.forPersistedState(unixRespawnTime));
+    }
+
+    /**
+     * Starts a point that waited for its world. A respawn timer that ran out while the world was away resumes the
+     * boss silently, as a holder built at startup would have; a timer still running announces the respawn as usual.
+     */
+    private void initializeAfterWorldLoad() {
+        queueSpawn(unixRespawnTime > System.currentTimeMillis()
+                ? RegionalBossSpawnPolicy.forPersistedState(unixRespawnTime)
+                : SpawnLifecycle.Context.RESTORED);
     }
 
     public void queueSpawn(boolean silent) {
-        RegionalBossEntity regionalBossEntity = this;
+        queueSpawn(SpawnLifecycle.fromSilentFlag(silent));
+    }
+
+    private void cancelQueuedRespawn() {
+        ++respawnGeneration;
+        if (respawnTask != null) respawnTask.cancel();
+        respawnTask = null;
+    }
+
+    private void queueSpawn(SpawnLifecycle.Context spawnContext) {
+        cancelQueuedRespawn();
+        long generation = respawnGeneration;
         this.isRespawning = true;
         respawnTask = new BukkitRunnable() {
             @Override
             public void run() {
-                if (phaseBossEntity != null) phaseBossEntity.silentReset();
+                if (generation != respawnGeneration || removed) return;
+                respawnTask = null;
                 ticksBeforeRespawn = 0;
-                //Reminder: this might not spawn a living entity as it gets queued for when the chunk loads
-                regionalBossEntity.spawn(silent);
-                regionalBossEntity.clearDamagers();
+                clearPersistedRespawnTime();
+                if (livingEntity != null && livingEntity.isValid()) {
+                    isRespawning = false;
+                    return;
+                }
+                freshEncounterPending = true;
+                spawn(spawnContext);
             }
         }.runTaskLater(MetadataHandler.PLUGIN, ticksBeforeRespawn);
     }
 
+    private void clearPersistedRespawnTime() {
+        if (unixRespawnTime <= 0) return;
+        unixRespawnTime = 0;
+        rawString = rawLocationString;
+        if (phaseBossEntity != null)
+            phaseBossEntity.getPhase1Config().setFilesOutOfSync(true);
+        else
+            customBossesConfigFields.setFilesOutOfSync(true);
+    }
+
     public void forceRespawn() {
         if (respawnTask == null) return;
-        respawnTask.cancel();
+        cancelQueuedRespawn();
         ticksBeforeRespawn = 0;
+        clearPersistedRespawnTime();
+        if (livingEntity != null && livingEntity.isValid()) {
+            isRespawning = false;
+            return;
+        }
+        freshEncounterPending = true;
         spawn(false);
-        clearDamagers();
     }
 
     public void respawn() {
@@ -270,7 +387,24 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
 
     @Override
     public void spawn(boolean silent) {
-        super.spawn(silent);
+        spawn(SpawnLifecycle.fromSilentFlag(silent));
+    }
+
+    @Override
+    protected void spawn(SpawnLifecycle.Context spawnContext) {
+        // Persistence restoration resumes this encounter and retires its obsolete respawn timer.
+        if (respawnTask != null) {
+            cancelQueuedRespawn();
+            ticksBeforeRespawn = 0;
+            clearPersistedRespawnTime();
+        }
+        if (livingEntity != null && livingEntity.isValid()) return;
+        if (freshEncounterPending) {
+            if (phaseBossEntity != null) phaseBossEntity.silentReset();
+            health = null;
+        }
+        super.spawn(spawnContext);
+        if (livingEntity == null || !livingEntity.isValid()) return;
         this.isRespawning = false;
         if (!ItemSettingsConfig.isRegionalBossesDropVanillaLoot())
             super.vanillaLoot = false;
@@ -281,6 +415,15 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
             }
         } else if (livingEntity != null)
             checkLeash();
+    }
+
+    @Override
+    protected void onBodyMaterialized() {
+        if (freshEncounterPending) {
+            clearDamagers();
+            freshEncounterPending = false;
+        }
+        super.onBodyMaterialized();
     }
 
     @Override
@@ -297,7 +440,11 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
                 case DEATH:
                 case BOSS_TIMEOUT:
                     //this is used for 1-time regional bosses, such as the ones spawned by BetterStructures
-                    if (customBossesConfigFields.isRemoveAfterDeath()) {
+                    //Temporary regionals (reinforcement summons) can never respawn - their cooldown
+                    //is unset, so respawn() no-ops - and without a full removal each one stayed in
+                    //the elite tracking map forever, pinning its world in memory. Heavy instanced
+                    //dungeon usage accumulated thousands of them.
+                    if (customBossesConfigFields.isRemoveAfterDeath() || isTemporary()) {
                         permanentlyRemove();
                         break;
                     }
@@ -305,9 +452,26 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
                         respawn();
                     break;
                 case CHUNK_UNLOAD:
-                    if (ChunkLocationChecker.chunkAtLocationIsLoaded(spawnLocation))
+                    if (isTemporary()) {
+                        //A chunk-unloaded temporary regional is gone for good (nothing respawns
+                        //it), so its tracking must go too.
+                        permanentlyRemove();
+                        break;
+                    }
+                    if (!PatrolService.hasConfiguredPatrol(this)
+                            && ChunkLocationChecker.chunkAtLocationIsLoaded(spawnLocation))
                         respawn();
+                    break;
+                case PHASE_BOSS_RESET:
+                case PHASE_BOSS_PHASE_END:
+                case EFFECT_TIMEOUT:
+                case ENTITY_REPLACEMENT:
+                    //The elite continues to exist through these - never a terminal removal.
+                    break;
                 default:
+                    //WORLD_UNLOAD, SHUTDOWN, KILL_COMMAND, REINFORCEMENT_CULL, ARENA_RESET and the
+                    //remaining terminal reasons: temporary regionals must be fully removed.
+                    if (isTemporary()) permanentlyRemove();
                     break;
             }
         } finally {
@@ -315,12 +479,35 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
         }
     }
 
+    /**
+     * Whether this regional boss exists outside the configuration files: reinforcement summons and
+     * other runtime-only regionals have no serialized location, are never in
+     * regionalBossesFromConfigFields, and can never respawn once removed.
+     */
+    private boolean isTemporary() {
+        return rawString == null;
+    }
+
     private void permanentlyRemove() {
-        if (phaseBossEntity != null)
-            phaseBossEntity.silentReset();
+        // Keep the terminal phase until the deferred removal event has applied its block cleanup.
         EntityTracker.getEliteMobEntities().remove(super.eliteUUID);
         removed = true;
-        getCustomBossesConfigFields().setFilesOutOfSync(true);
+        cancelQueuedRespawn();
+        freshEncounterPending = false;
+        //Temporary regionals were never written to the configuration, so there is nothing to sync.
+        if (!isTemporary()) {
+            var persistedConfig = phaseBossEntity == null ? getCustomBossesConfigFields() : phaseBossEntity.getPhase1Config();
+            persistedConfig.setFilesOutOfSync(true);
+            // Drop the holder from the registry so it stops being counted, listed and retained.
+            var ownerEntries = regionalBossesFromConfigFields.entries().iterator();
+            while (ownerEntries.hasNext()) {
+                var entry = ownerEntries.next();
+                if (entry.getValue() != this) continue;
+                ownersWithRemovedHolders.add(entry.getKey());
+                ownerEntries.remove();
+            }
+            ownersWithRemovedHolders.add(persistedConfig);
+        }
     }
 
     /**
@@ -328,7 +515,7 @@ public class RegionalBossEntity extends CustomBossEntity implements PersistentOb
      */
     @Override
     public void chunkLoad() {
-        super.chunkLoad();
+        restorePersistedSpawn(SpawnLifecycle.Context.RESTORED);
     }
 
     public void removeSlow() {

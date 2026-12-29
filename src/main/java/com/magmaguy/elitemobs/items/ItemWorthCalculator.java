@@ -2,7 +2,6 @@ package com.magmaguy.elitemobs.items;
 
 import com.magmaguy.elitemobs.config.EconomySettingsConfig;
 import com.magmaguy.elitemobs.config.enchantments.EnchantmentsConfig;
-import com.magmaguy.elitemobs.items.customenchantments.CustomEnchantment;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffect;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffectContainer;
 import com.magmaguy.magmacore.util.Round;
@@ -34,6 +33,9 @@ public class ItemWorthCalculator {
     }
 
     public static double determineResaleWorth(ItemStack itemStack, Player player) {
+        // Old elite scrap no longer repairs anything; shops buy it at its tier value instead.
+        int scrapValue = ItemConsumables.scrapCoinValue(itemStack);
+        if (scrapValue > 0) return scrapValue;
         double value = ItemTagger.getItemValue(itemStack);
         value = value == -1 ? Round.twoDecimalPlaces(determineItemWorth(itemStack, player) * (EconomySettingsConfig.getResaleValue() / 100)) :
                 Round.twoDecimalPlaces(value * (EconomySettingsConfig.getResaleValue() / 100));
@@ -51,10 +53,12 @@ public class ItemWorthCalculator {
             } else
                 value += EnchantmentsConfig.getEnchantment(enchantment).getValue() * itemStack.getEnchantments().get(enchantment);
         }
-        for (CustomEnchantment customEnchantment : CustomEnchantment.getCustomEnchantmentMap().values()) {
-            int enchantmentLevel = ItemTagger.getEnchantment(itemStack.getItemMeta(), customEnchantment.key);
-            if (enchantmentLevel > 0)
-                value += customEnchantment.getEnchantmentsConfigFields().getValue() * ItemTagger.getEnchantment(itemStack.getItemMeta(), customEnchantment.key);
+
+        for (var entry : com.magmaguy.magmacore.enchantments.EnchantmentItems.inspectCustom(itemStack.getItemMeta()).entrySet()) {
+            var definition = EliteEnchantmentCatalog.definition(entry.getKey());
+            Object weight = definition == null ? null : definition.parameters().get("value");
+            if (weight instanceof Number number && Double.isFinite(number.doubleValue()) && number.doubleValue() >= 0)
+                value += number.doubleValue() * entry.getValue();
         }
         return value;
     }

@@ -4,71 +4,70 @@ import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.config.customitems.CustomItemsConfig;
 import com.magmaguy.elitemobs.config.customitems.CustomItemsConfigFields;
-import com.magmaguy.magmacore.util.Logger;
+import com.magmaguy.magmacore.menus.NightbreakSetupIcons;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 
 public class ItemsPackage extends EMPackage {
     private final List<CustomItemsConfigFields> customItems = new ArrayList<>();
-    private boolean allFilesDownloaded = true;
+    private final boolean allFilesDownloaded;
 
     public ItemsPackage(ContentPackagesConfigFields contentPackagesConfigFields) {
         super(contentPackagesConfigFields);
-        for (String customItemFilename : contentPackagesConfigFields.getCustomItemFilenames()) {
-            if (CustomItemsConfig.getCustomItems().containsKey(customItemFilename)) {
-                customItems.add(CustomItemsConfig.getCustomItems().get(customItemFilename));
-            } else allFilesDownloaded = false;
+        List<String> filenames = contentPackagesConfigFields.getCustomItemFilenames();
+        for (String filename : filenames) {
+            CustomItemsConfigFields item = CustomItemsConfig.getCustomItems().get(filename);
+            if (item != null) customItems.add(item);
         }
+        allFilesDownloaded = !customItems.isEmpty() && customItems.size() == filenames.size();
+        // Initialize before a bulk download can inspect this package.
+        getContentState();
     }
 
+    private boolean isNightbreakPack() {
+        return getNightbreakSlug() != null && !getNightbreakSlug().isBlank();
+    }
 
     @Override
     protected ContentState getContentState() {
-        boolean allInstalled = true;
-        boolean someInstalled = false;
+        isDownloaded = allFilesDownloaded || (!isNightbreakPack() && !customItems.isEmpty());
+        int enabled = 0;
+        for (CustomItemsConfigFields item : customItems)
+            if (item.isEnabled()) enabled++;
 
-        if (customItems.isEmpty()) return ContentState.NOT_DOWNLOADED;
-
-        for (CustomItemsConfigFields customItem : customItems) {
-            if (!customItem.isEnabled()) allInstalled = false;
-            if (customItem.isEnabled()) someInstalled = true;
-        }
-
-        if (allInstalled) {
-            isInstalled = true;
-            return ContentState.INSTALLED;
-        }
-        if (someInstalled) {
-            isInstalled = true;
-            return ContentState.PARTIALLY_INSTALLED;
-        }
-        if (allFilesDownloaded) {
-            isDownloaded = true;
-            return ContentState.NOT_INSTALLED;
-        }
-        return ContentState.NOT_DOWNLOADED;
+        isInstalled = isDownloaded && enabled > 0;
+        ContentState state = super.getContentState();
+        if (state == ContentState.INSTALLED && enabled < customItems.size()) return ContentState.PARTIALLY_INSTALLED;
+        return state;
     }
 
     private void handleInstallation(Player player, boolean enable) {
+        if (bulkMemberTogglesLocked()) {
+            notify(player, DungeonsConfig.getContentToggleInProgressMessage());
+            return;
+        }
         String actionMessage = enable
                 ? DungeonsConfig.getItemsInstallingMessage().replace("$count", String.valueOf(customItems.size()))
                 : DungeonsConfig.getItemsUninstallingMessage().replace("$count", String.valueOf(customItems.size()));
-        Logger.sendMessage(player, actionMessage);
+        notify(player, actionMessage);
 
-        List<CompletableFuture<Void>> futures = customItems.stream()
-                .map(customItem -> customItem.setEnabledAndSave(enable))
-                .toList();
+        notify(player, DungeonsConfig.getItemsSavingMessage().replace("$count", String.valueOf(customItems.size())));
 
-        Logger.sendMessage(player, DungeonsConfig.getItemsSavingMessage().replace("$count", String.valueOf(customItems.size())));
+        submitBulkMemberSaves(player, customItems, enable, DungeonsConfig.getItemsReloadingMessage());
+    }
 
-        reloadAfterConfigurationSaves(
-                player,
-                futures,
-                DungeonsConfig.getItemsReloadingMessage(),
-                "item");
+    @Override
+    protected ItemStack getPartiallyInstalledItemStack() {
+        return generateItemStackWithIcon(
+                List.of(DungeonsConfig.getBundledContentPartialLine1(),
+                        DungeonsConfig.getBundledContentPartialLine2(),
+                        DungeonsConfig.getBundledContentPartialLine3()),
+                Material.ORANGE_STAINED_GLASS_PANE,
+                NightbreakSetupIcons.MODEL_GRAY_X);
     }
 
     @Override
@@ -79,6 +78,16 @@ public class ItemsPackage extends EMPackage {
     @Override
     public void doUninstall(Player player) {
         handleInstallation(player, false);
+    }
+
+    @Override
+    public void doDownload(Player player) {
+        // Missing files need the archive. Bundled items and disabled members can be repaired locally.
+        if (isNightbreakPack() && (!allFilesDownloaded || isOutOfDate())) {
+            super.doDownload(player);
+            return;
+        }
+        handleInstallation(player, true);
     }
 
     @Override

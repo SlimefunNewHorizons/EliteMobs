@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.List;
 
 public class DynamicQuest extends Quest {
+    private static final long serialVersionUID = -2841343780852205224L;
 
     //These are generated fresh every hour
     private static final HashMap<Integer, List<QuestObjectives>> threeRandomDynamicObjectives = new HashMap<>();
@@ -33,10 +34,29 @@ public class DynamicQuest extends Quest {
         questObjectives.setQuest(this);
     }
 
+    private DynamicQuest(java.util.UUID playerUUID, java.util.UUID questID, QuestObjectives questObjectives,
+                         int questLevel, String questName) {
+        super(playerUUID, questID, questObjectives, questLevel);
+        super.questName = questName;
+    }
+
+    /**
+     * Player-data persistence only: rebuilds a saved dynamic quest with its saved name, level, objectives and
+     * reward. Giver, turn-in NPC and acceptance are set by the caller.
+     */
+    public static DynamicQuest restore(java.util.UUID playerUUID, java.util.UUID questID,
+                                       QuestObjectives questObjectives, int questLevel, String questName) {
+        return new DynamicQuest(playerUUID, questID, questObjectives, questLevel, questName);
+    }
+
     public static void startRandomizingQuests() {
         randomizerTask = new BukkitRunnable() {
             @Override
             public void run() {
+                if (QuestsConfig.getQuestEntityTypes().isEmpty()) {
+                    threeRandomDynamicObjectives.clear();
+                    return;
+                }
                 for (int activeLevel = 1; activeLevel < 21; activeLevel++) {
                     List<QuestObjectives> questObjectives = new ArrayList<>();
                     for (int questNumber = 0; questNumber < 3; questNumber++) {
@@ -55,6 +75,7 @@ public class DynamicQuest extends Quest {
     }
 
     public static List<DynamicQuest> generateQuests(Player player) {
+        if (!PlayerData.isInMemory(player)) return List.of();
         int combatLevel = DynamicQuestLevel.clamp(CombatLevelCalculator.calculateCombatLevel(player.getUniqueId()));
         int questTemplateBucket = DynamicQuestLevel.toTemplateBucket(combatLevel);
         if (questTemplateBucket == 0) {
@@ -67,6 +88,19 @@ public class DynamicQuest extends Quest {
         if (questTemplates == null) return dynamicQuests;
 
         for (QuestObjectives questTemplate : questTemplates) {
+            if (PlayerData.getQuests(player.getUniqueId()).stream().anyMatch(quest -> quest instanceof DynamicQuest
+                    && quest.getQuestObjectives().getUuid().equals(questTemplate.getUuid()))) continue;
+            DynamicQuest existing = null;
+            for (Quest pending : pendingPlayerQuests.getOrDefault(player.getUniqueId(), List.of()))
+                if (pending instanceof DynamicQuest dynamic && dynamic.getQuestLevel() == combatLevel
+                        && dynamic.getQuestObjectives().getUuid().equals(questTemplate.getUuid())) {
+                    existing = dynamic;
+                    break;
+                }
+            if (existing != null) {
+                dynamicQuests.add(existing);
+                continue;
+            }
             DynamicKillObjective templateObjective = (DynamicKillObjective) questTemplate.getObjectives().get(0);
             QuestObjectives playerQuestObjectives = new QuestObjectives(
                     questTemplate.getUuid(),
@@ -83,6 +117,7 @@ public class DynamicQuest extends Quest {
     }
 
     public static List<DynamicQuest> getQuests(Player player) {
+        if (!PlayerData.isInMemory(player)) return List.of();
         List<DynamicQuest> dynamicQuests = new ArrayList<>();
 
         if (PlayerData.getQuests(player.getUniqueId()) != null)
@@ -91,18 +126,29 @@ public class DynamicQuest extends Quest {
                     dynamicQuests.add(dynamicQuest);
             }
 
-        for (DynamicQuest generatedQuest : generateQuests(player)) {
-            boolean exists = false;
-            for (DynamicQuest dynamicQuest : dynamicQuests) {
-                if (dynamicQuest.getQuestObjectives().getUuid().equals(generatedQuest.getQuestObjectives().getUuid())) {
-                    exists = true;
-                    break;
-                }
-            }
-            if (!exists) dynamicQuests.add(generatedQuest);
-        }
-
+        dynamicQuests.addAll(generateQuests(player));
+        replaceOffers(player, dynamicQuests);
         return dynamicQuests;
+    }
+
+    /** The same offer selection as getQuests, without generating pending quests for a marker. */
+    public static boolean hasAvailableQuests(Player player) {
+        if (!PlayerData.isInMemory(player)) return false;
+        return hasAvailableQuests(player, PlayerData.getQuests(player.getUniqueId()));
+    }
+
+    public static boolean hasAvailableQuests(Player player, List<Quest> activeQuests) {
+        if (activeQuests == null) return false;
+        for (Quest quest : activeQuests)
+            if (quest instanceof DynamicQuest && !quest.isAccepted() && !quest.getQuestObjectives().isTurnedIn())
+                return true;
+        int level = DynamicQuestLevel.clamp(CombatLevelCalculator.calculateCombatLevel(player.getUniqueId()));
+        List<QuestObjectives> templates = threeRandomDynamicObjectives.get(DynamicQuestLevel.toTemplateBucket(level));
+        if (templates == null) return false;
+        for (QuestObjectives template : templates)
+            if (activeQuests.stream().noneMatch(quest -> quest instanceof DynamicQuest
+                    && quest.getQuestObjectives().getUuid().equals(template.getUuid()))) return true;
+        return false;
     }
 
     /**

@@ -26,8 +26,12 @@ public class ArrowShopMenu {
 
     private static final Map<Integer, ArrowItem> slotToArrow = new HashMap<>();
 
-    static {
-        // Initialize arrow items with their slots
+    /**
+     * Rebuilds the offers from the current config, so /em reload applies arrow_shop_menu.yml edits.
+     * Open shops are closed on reload, so every open shop uses the offers it was built with.
+     */
+    private static void loadOffers() {
+        slotToArrow.clear();
         slotToArrow.put(10, new ArrowItem(Material.ARROW,
                 ArrowShopMenuConfig.getArrowSmallStackAmount(),
                 ArrowShopMenuConfig.getArrowSmallStackPrice(),
@@ -73,6 +77,7 @@ public class ArrowShopMenu {
      * Opens the arrow shop for a player.
      */
     public static void openArrowShop(Player player) {
+        loadOffers();
         String menuName = ArrowShopMenuConfig.getShopName();
 
         Inventory inventory = Bukkit.createInventory(player, 27, menuName);
@@ -141,6 +146,7 @@ public class ArrowShopMenu {
     }
 
     public static void shutdown() {
+        EliteMenu.closeViewers(ArrowShopMenuEvents.menus);
         ArrowShopMenuEvents.menus.clear();
     }
 
@@ -170,16 +176,6 @@ public class ArrowShopMenu {
             ArrowItem arrowItem = slotToArrow.get(event.getSlot());
             if (arrowItem == null) return;
 
-            // Check if player has enough money
-            double playerBalance = EconomyHandler.checkCurrency(player.getUniqueId());
-            if (playerBalance < arrowItem.price) {
-                player.sendMessage(
-                        ArrowShopMenuConfig.getInsufficientFundsMessage()
-                                .replace("%price%", String.valueOf(arrowItem.price))
-                );
-                return;
-            }
-
             // Check if player has inventory space
             if (player.getInventory().firstEmpty() == -1) {
                 player.sendMessage(ArrowShopMenuConfig.getInventoryFullMessage());
@@ -187,8 +183,7 @@ public class ArrowShopMenu {
             }
 
             // Process purchase
-            EconomyHandler.subtractCurrency(player.getUniqueId(), arrowItem.price);
-            player.getInventory().addItem(createArrowItem(arrowItem));
+            if (!SharedShopElements.purchase(player, createArrowItem(arrowItem), arrowItem.price)) return;
 
             player.sendMessage(
                     ArrowShopMenuConfig.getPurchaseSuccessMessage()

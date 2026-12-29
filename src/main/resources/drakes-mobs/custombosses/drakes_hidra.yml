@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: ZOGLIN
+name: "$bossLevel &2&lHidra de Lerna"
+level: dynamic
+healthMultiplier: 5.8
+damageMultiplier: 1.6
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_poison.yml
+- attack_weakness.yml
+- invulnerability_knockback.yml

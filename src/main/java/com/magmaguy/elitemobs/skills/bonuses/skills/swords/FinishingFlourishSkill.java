@@ -4,7 +4,6 @@ import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
-import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
 import org.bukkit.entity.LivingEntity;
@@ -54,26 +53,6 @@ public class FinishingFlourishSkill extends SkillBonus implements ConditionalSki
         return scaled(BASE_EXECUTE_BONUS, 0.01, skillLevel);
     }
 
-    /**
-     * Applies execute damage if conditions are met.
-     */
-    public static double applyExecuteBonus(Player player, EliteMobDamagedByPlayerEvent event, double currentDamage) {
-        if (!activePlayers.contains(player.getUniqueId())) return currentDamage;
-
-        EliteEntity target = event.getEliteMobEntity();
-        if (target == null || target.getLivingEntity() == null) return currentDamage;
-
-        LivingEntity entity = target.getLivingEntity();
-        double healthPercent = entity.getHealth() / entity.getMaxHealth();
-
-        if (healthPercent > HEALTH_THRESHOLD) return currentDamage;
-
-        int skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, SkillType.SWORDS);
-        double bonus = BASE_EXECUTE_BONUS + (skillLevel * 0.01);
-
-        return currentDamage * (1 + bonus);
-    }
-
     @Override
     public void applyBonus(Player player, int skillLevel) {
         activePlayers.add(player.getUniqueId());
@@ -104,9 +83,6 @@ public class FinishingFlourishSkill extends SkillBonus implements ConditionalSki
         double bonus = getConditionalBonus(skillLevel) * 100;
         return applyLoreTemplates(Map.of("value", String.format("%.0f", bonus)));
     }
-
-    @Override
-    public TestStrategy getTestStrategy() { return TestStrategy.CONDITION_SETUP; }
 
     @Override
     public double getBonusValue(int skillLevel) {

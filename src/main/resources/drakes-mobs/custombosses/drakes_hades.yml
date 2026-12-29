@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: WITHER_SKELETON
+name: "$bossLevel &4&lHades, Rey del Inframundo"
+level: dynamic
+healthMultiplier: 6.0
+damageMultiplier: 1.7
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_wither.yml
+- attack_fire.yml
+- spirit_walk.yml

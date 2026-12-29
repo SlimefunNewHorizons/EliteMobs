@@ -1,6 +1,7 @@
 package com.magmaguy.elitemobs.commands;
 
 import com.magmaguy.elitemobs.config.CommandMessagesConfig;
+import com.magmaguy.elitemobs.api.internal.RemovalReason;
 import com.magmaguy.elitemobs.config.CustomConfigFields;
 import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfig;
 import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfigFields;
@@ -12,6 +13,7 @@ import com.magmaguy.elitemobs.mobconstructor.mobdata.aggressivemobs.EliteMobProp
 import com.magmaguy.elitemobs.powers.meta.ElitePower;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
@@ -28,20 +30,7 @@ import java.util.Optional;
 public class SpawnCommand {
 
     public static void spawnEliteEntityTypeCommand(Player player, EntityType entityType, Integer level, Optional<String> powers) {
-        LivingEntity livingEntity = (LivingEntity) player.getLocation().getWorld().spawnEntity(getLocation(player), entityType);
-        EliteEntity eliteEntity = new EliteEntity();
-        eliteEntity.setLevel(level);
-        eliteEntity.setNaturalEntity(true);
-        //The living entity has to exist before powers are applied, the power stance rings spawn item entities in its world
-        eliteEntity.setLivingEntity(livingEntity, CreatureSpawnEvent.SpawnReason.CUSTOM);
-
-        if (powers.isPresent()) {
-            String[] powersArray = powers.get().split(" ");
-            HashSet<PowersConfigFields> mobPowers = getPowers(powersArray, player);
-            eliteEntity.applyPowers(mobPowers);
-        } else {
-            eliteEntity.randomizePowers(EliteMobProperties.getPluginData(livingEntity));
-        }
+        spawnEliteEntityTypeCommand(player, getLocation(player), entityType, level, powers);
     }
 
     public static void spawnEliteEntityTypeCommand(CommandSender commandSender,
@@ -50,16 +39,8 @@ public class SpawnCommand {
                                                    Vector coords,
                                                    Integer level,
                                                    Optional<String> powers) {
-        try {
-            Location location = new Location(Bukkit.getWorld(world), coords.getX(), coords.getY(), coords.getZ());
-            spawnEliteEntityTypeCommand(commandSender,
-                    location,
-                    entityType,
-                    level,
-                    powers);
-        } catch (Exception e) {
-            commandSender.sendMessage(CommandMessagesConfig.getWorldNotValidMessage());
-        }
+        Location location = new Location(Bukkit.getWorld(world), coords.getX(), coords.getY(), coords.getZ());
+        spawnEliteEntityTypeCommand(commandSender, location, entityType, level, powers);
     }
 
     public static void spawnEliteEntityTypeCommand(CommandSender commandSender,
@@ -67,42 +48,71 @@ public class SpawnCommand {
                                                    EntityType entityType,
                                                    Integer level,
                                                    Optional<String> powers) {
-        if (!EliteMobProperties.getValidMobTypes().contains(entityType)) {
+        if (level == null) return;
+        if (location == null || location.getWorld() == null
+                || !Double.isFinite(location.getX()) || !Double.isFinite(location.getY())
+                || !Double.isFinite(location.getZ())) {
+            commandSender.sendMessage(CommandMessagesConfig.getWorldNotValidMessage());
+            return;
+        }
+        if (EliteMobProperties.getPluginData(entityType) == null) {
             commandSender.sendMessage(CommandMessagesConfig.getInvalidEntityTypeMessage().replace("$type", entityType.toString()));
             return;
         }
-        LivingEntity livingEntity = (LivingEntity) location.getWorld().spawnEntity(location, entityType);
         HashSet<PowersConfigFields> mobPowers = new HashSet<>();
         if (powers.isPresent()) {
             String[] powersArray = powers.get().split(" ");
             mobPowers = getPowers(powersArray, commandSender);
+            if (mobPowers == null) return;
+        }
+        if (EliteMobProperties.getPluginData(entityType).getBehavior() != null) {
+            try {
+                com.magmaguy.elitemobs.mobconstructor.EliteMindServiceModule.spawnBehaviorElite(
+                        location, entityType, level, CreatureSpawnEvent.SpawnReason.CUSTOM,
+                        powers.isPresent() ? mobPowers : null);
+            } catch (RuntimeException failure) {
+                com.magmaguy.magmacore.util.Logger.sendMessage(commandSender,
+                        "Could not spawn " + entityType + ": " + failure.getMessage());
+            }
+            return;
         }
         EliteEntity eliteEntity = new EliteEntity();
         eliteEntity.setLevel(level);
         eliteEntity.setNaturalEntity(true);
-        eliteEntity.setLivingEntity(livingEntity, CreatureSpawnEvent.SpawnReason.CUSTOM);
-        if (!mobPowers.isEmpty()) eliteEntity.applyPowers(mobPowers);
-        else eliteEntity.randomizePowers(EliteMobProperties.getPluginData(livingEntity));
+        LivingEntity livingEntity = (LivingEntity) location.getWorld().spawnEntity(location, entityType);
+        boolean accepted = false;
+        try {
+            if (!livingEntity.isValid()) return;
+            eliteEntity.setLivingEntity(livingEntity, CreatureSpawnEvent.SpawnReason.CUSTOM);
+            if (eliteEntity.getLivingEntity() == null) return;
+            if (powers.isPresent()) eliteEntity.applyPowers(mobPowers);
+            else eliteEntity.randomizePowers(EliteMobProperties.getPluginData(livingEntity));
+            accepted = true;
+        } finally {
+            if (!accepted) {
+                try {
+                    eliteEntity.remove(RemovalReason.OTHER);
+                } finally {
+                    livingEntity.remove();
+                }
+            }
+        }
     }
 
     public static void spawnCustomBossCommand(CommandSender commandSender,
                                               String fileName,
                                               String world,
                                               Vector coords) {
-        try {
-            Location location = new Location(Bukkit.getWorld(world), coords.getX(), coords.getY(), coords.getZ());
-            CustomBossesConfigFields customBossesConfigFields = CustomBossesConfig.getCustomBoss(fileName);
-            if (customBossesConfigFields == null) {
-                commandSender.sendMessage(CommandMessagesConfig.getFilenameNotValidMessage().replace("$filename", fileName));
-                return;
-            }
-            CustomBossEntity customBossEntity = new CustomBossEntity(customBossesConfigFields);
-            customBossEntity.setSpawnLocation(location);
-            customBossEntity.spawn(false);
-        } catch (Exception e) {
-            commandSender.sendMessage(CommandMessagesConfig.getWorldNotValidMessage());
+        Location location = commandLocation(commandSender, world, coords);
+        if (location == null) return;
+        CustomBossesConfigFields customBossesConfigFields = CustomBossesConfig.getCustomBoss(fileName);
+        if (customBossesConfigFields == null) {
+            commandSender.sendMessage(CommandMessagesConfig.getFilenameNotValidMessage().replace("$filename", fileName));
+            return;
         }
-
+        CustomBossEntity customBossEntity = new CustomBossEntity(customBossesConfigFields);
+        customBossEntity.setSpawnLocation(location);
+        customBossEntity.spawn(false);
     }
 
     public static void spawnCustomBossCommand(CommandSender commandSender,
@@ -110,21 +120,27 @@ public class SpawnCommand {
                                               String world,
                                               Vector coords,
                                               int level) {
-        try {
-            Location location = new Location(Bukkit.getWorld(world), coords.getX(), coords.getY(), coords.getZ());
-            CustomBossesConfigFields customBossesConfigFields = CustomBossesConfig.getCustomBoss(fileName);
-            if (customBossesConfigFields == null) {
-                commandSender.sendMessage(CommandMessagesConfig.getFilenameNotValidMessage().replace("$filename", fileName));
-                return;
-            }
-            CustomBossEntity customBossEntity = new CustomBossEntity(customBossesConfigFields);
-            customBossEntity.setSpawnLocation(location);
-            customBossEntity.setLevel(level);
-            customBossEntity.spawn(false);
-        } catch (Exception e) {
-            commandSender.sendMessage(CommandMessagesConfig.getWorldNotValidMessage());
+        Location location = commandLocation(commandSender, world, coords);
+        if (location == null) return;
+        CustomBossesConfigFields customBossesConfigFields = CustomBossesConfig.getCustomBoss(fileName);
+        if (customBossesConfigFields == null) {
+            commandSender.sendMessage(CommandMessagesConfig.getFilenameNotValidMessage().replace("$filename", fileName));
+            return;
         }
+        CustomBossEntity customBossEntity = new CustomBossEntity(customBossesConfigFields);
+        customBossEntity.setSpawnLocation(location);
+        customBossEntity.setLevel(level);
+        customBossEntity.spawn(false);
+    }
 
+    // Spawn failures used to be reported as an invalid world; only a missing world gets that message now.
+    private static Location commandLocation(CommandSender commandSender, String world, Vector coords) {
+        World bukkitWorld = Bukkit.getWorld(world);
+        if (bukkitWorld == null) {
+            commandSender.sendMessage(CommandMessagesConfig.getWorldNotValidMessage());
+            return null;
+        }
+        return new Location(bukkitWorld, coords.getX(), coords.getY(), coords.getZ());
     }
 
     public static void spawnCustomBossCommand(Player player, String fileName, int level) {
@@ -168,7 +184,7 @@ public class SpawnCommand {
                     allPowers.append(iteratedField.getFilename()).append(", ");
                 allPowers.append("custom");
                 commandSender.sendMessage(allPowers.toString());
-                return new HashSet<>();
+                return null;
             }
             elitePowers.add(powersConfigFields);
         }

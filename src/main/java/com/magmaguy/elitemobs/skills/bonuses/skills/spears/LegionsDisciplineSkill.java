@@ -1,12 +1,11 @@
 package com.magmaguy.elitemobs.skills.bonuses.skills.spears;
 
 import com.magmaguy.elitemobs.config.DungeonsConfig;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.StackingSkill;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Particle;
 import org.bukkit.entity.Player;
 
@@ -51,12 +50,8 @@ public class LegionsDisciplineSkill extends SkillBonus implements StackingSkill 
     public double getBonusPerStack(int skillLevel) {
         // Power budget: ~50% uptime on the ramp, so a full 10 stack bar is worth +40% at
         // the level 100 soft cap (E = 0.50 * 0.40 = 0.20).
-        double approvedCurve = scaled(BASE_STACK_BONUS, 0.00015, skillLevel);
-        if (configFields == null) return approvedCurve;
-        double configuredBonus = configFields.getStackBonus()
-                + (skillLevel * configFields.getScalingPerLevel());
-        if (!Double.isFinite(configuredBonus)) return approvedCurve;
-        return Math.max(0D, Math.min(configuredBonus, approvedCurve));
+        // 2.5% per stack plus 0.015% per skill level
+        return Math.max(0D, scaled(BASE_STACK_BONUS, 0.00015, skillLevel));
     }
 
     @Override
@@ -85,8 +80,8 @@ public class LegionsDisciplineSkill extends SkillBonus implements StackingSkill 
         lastHitTime.remove(player.getUniqueId());
         if (current > 0) {
             playerStacks.remove(player.getUniqueId());
-            player.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                TextComponent.fromLegacyText(DungeonsConfig.getLegionsDisciplineBrokenMessage()));
+            ActionBarCompositor.show(player, ActionBarCompositor.Source.SKILL_FEEDBACK,
+                    DungeonsConfig.getLegionsDisciplineBrokenMessage());
         }
     }
 
@@ -98,11 +93,6 @@ public class LegionsDisciplineSkill extends SkillBonus implements StackingSkill 
         if (last != null && System.currentTimeMillis() - last > STACK_DECAY_MS) {
             resetStacks(player);
         }
-    }
-
-    public double getDamageMultiplier(Player player, int skillLevel) {
-        int stacks = getCurrentStacks(player);
-        return 1.0 + (stacks * getBonusPerStack(skillLevel));
     }
 
     @Override

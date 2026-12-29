@@ -6,22 +6,29 @@ import org.bukkit.Location;
 import org.bukkit.Particle;
 import org.bukkit.entity.Item;
 import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
 
-import java.util.Arrays;
-
-public class VisualItemProcessor {
+public class VisualItemProcessor implements AutoCloseable {
 
     private boolean hasValidEffect;
+    private final Object[][] trailTracker;
+    private BukkitTask task;
+    private boolean closed;
 
     public VisualItemProcessor(Object[][] multiDimensionalTrailTracker, Vector[][] cachedVectorPositions,
                                boolean visualEffectBoolean, int pointsPerRotation, EliteEntity eliteEntity) {
 
         this.hasValidEffect = visualEffectBoolean;
+        this.trailTracker = multiDimensionalTrailTracker;
         if (multiDimensionalTrailTracker.length < 1)
             return;
 
-        rotateExistingEffects(multiDimensionalTrailTracker, cachedVectorPositions, pointsPerRotation, eliteEntity);
+        task = rotateExistingEffects(
+                multiDimensionalTrailTracker,
+                cachedVectorPositions,
+                pointsPerRotation,
+                eliteEntity);
 
     }
 
@@ -36,77 +43,70 @@ public class VisualItemProcessor {
         return location;
     }
 
-    private void rotateExistingEffects(Object[][] multiDimensionalTrailTracker, Vector[][] cachedVectorPositions,
-                                       int pointsPerRotation, EliteEntity eliteEntity) {
+    private BukkitTask rotateExistingEffects(Object[][] multiDimensionalTrailTracker, Vector[][] cachedVectorPositions,
+                                              int pointsPerRotation, EliteEntity eliteEntity) {
 
-        new BukkitRunnable() {
+        return new BukkitRunnable() {
 
             final boolean isObfuscated = eliteEntity.isVisualEffectObfuscated();
             int counter = 0;
 
             @Override
             public void run() {
+                try {
 
-                if (!eliteEntity.isValid() || !hasValidEffect) {
-                    VisualItemRemover.removeItems(multiDimensionalTrailTracker);
-                    cancel();
-                    return;
-                }
 
-                for (int i = 0; i < multiDimensionalTrailTracker.length; i++) {
-                    int sectionCounter = 0;
-                    for (int j = 0; j < multiDimensionalTrailTracker[i].length; j++) {
+                    if (!eliteEntity.isValid() || !hasValidEffect) {
+                        VisualItemRemover.removeItems(multiDimensionalTrailTracker);
+                        cancel();
+                        return;
+                    }
 
-                        int adjustedEffectPositionInRotation = adjustTrackPosition(
-                                pointsPerRotation,
-                                multiDimensionalTrailTracker[i].length,
-                                sectionCounter,
-                                counter);
+                    for (int i = 0; i < multiDimensionalTrailTracker.length; i++) {
+                        int sectionCounter = 0;
+                        for (int j = 0; j < multiDimensionalTrailTracker[i].length; j++) {
 
-                        Vector vector = cachedVectorPositions[i][adjustedEffectPositionInRotation];
+                            int adjustedEffectPositionInRotation = adjustTrackPosition(
+                                    pointsPerRotation,
+                                    multiDimensionalTrailTracker[i].length,
+                                    sectionCounter,
+                                    counter);
 
-                        if (multiDimensionalTrailTracker[i][j] instanceof Item)
-                            rotateItem(multiDimensionalTrailTracker[i][j], vector, eliteEntity);
+                            Vector vector = cachedVectorPositions[i][adjustedEffectPositionInRotation];
 
-                        if (multiDimensionalTrailTracker[i][j] instanceof Particle)
-                            rotateParticle(multiDimensionalTrailTracker[i][j], vector, eliteEntity);
+                            if (multiDimensionalTrailTracker[i][j] instanceof Item)
+                                rotateItem(multiDimensionalTrailTracker[i][j], vector, eliteEntity);
 
-                        sectionCounter++;
-                        if (sectionCounter >= pointsPerRotation)
-                            sectionCounter = 0;
+                            if (multiDimensionalTrailTracker[i][j] instanceof Particle)
+                                rotateParticle(multiDimensionalTrailTracker[i][j], vector, eliteEntity);
+
+                            sectionCounter++;
+                            if (sectionCounter >= pointsPerRotation)
+                                sectionCounter = 0;
+
+                        }
+
 
                     }
 
+                    counter++;
+                    if (counter >= pointsPerRotation)
+                        counter = 0;
 
-                }
-
-                counter++;
-                if (counter >= pointsPerRotation)
-                    counter = 0;
-
-                /*
-                Check if the effect has ceased being obfuscated
-                 */
-                if (isObfuscated != eliteEntity.isVisualEffectObfuscated()) {
-                    VisualItemRemover.removeItems(multiDimensionalTrailTracker);
+                    /*
+                    Check if the effect has ceased being obfuscated
+                     */
+                    if (isObfuscated != eliteEntity.isVisualEffectObfuscated()) {
+                        VisualItemRemover.removeItems(multiDimensionalTrailTracker);
+                        cancel();
+                        eliteEntity.requestPowerStanceRefreshAfterObfuscation();
+                    }
+                } catch (RuntimeException failure) {
                     cancel();
-                    new BukkitRunnable() {
-                        @Override
-                        public void run() {
-                            eliteEntity.setVisualEffectObfuscated(false);
-                            if (Arrays.deepEquals(cachedVectorPositions, MinorPowerStanceMath.cachedVectors)) {
-                                eliteEntity.setMinorVisualEffect(false);
-                                new MinorPowerPowerStance(eliteEntity);
-                            }
-                            if (Arrays.deepEquals(cachedVectorPositions, MajorPowerStanceMath.cachedVectors)) {
-                                eliteEntity.setMajorVisualEffect(false);
-                                new MajorPowerPowerStance(eliteEntity);
-                            }
-                        }
-                    }.runTask(MetadataHandler.PLUGIN);
-
+                    com.magmaguy.magmacore.util.Logger.warn("Stopped failed power stance for "
+                            + eliteEntity.getEliteUUID() + ": " + failure);
+                    VisualItemProcessor.this.close();
                 }
-
             }
 
         }.runTaskTimer(MetadataHandler.PLUGIN, 0, 5);
@@ -152,6 +152,15 @@ public class VisualItemProcessor {
             eliteEntity.getLivingEntity().getWorld().spawnParticle(
                     particle, eliteEntity.getLivingEntity().getLocation().add(0, 1, 0).add(vector),
                     1, 0, 0, 0, 0.01);
+    }
+
+    @Override
+    public void close() {
+        if (closed) return;
+        closed = true;
+        hasValidEffect = false;
+        if (task != null) task.cancel();
+        VisualItemRemover.removeItemsNow(trailTracker);
     }
 
 }

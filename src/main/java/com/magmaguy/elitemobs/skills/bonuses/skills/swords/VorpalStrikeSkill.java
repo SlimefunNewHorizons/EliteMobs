@@ -26,10 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
 
     public static final String SKILL_ID = "swords_vorpal_strike";
-    private static final double BASE_COOLDOWN = 8.0; // 8 seconds
+    private static final double BASE_COOLDOWN = 30; // seconds, 0.5% shorter per skill level, never below half
     private static final double BASE_DAMAGE_MULTIPLIER = 1.45; // 45% bonus damage
 
-    private static final Set<UUID> playersOnCooldown = ConcurrentHashMap.newKeySet();
+    private static final Map<UUID, BukkitRunnable> cooldownTasks = new ConcurrentHashMap<>();
     private static final Set<UUID> activePlayers = ConcurrentHashMap.newKeySet();
 
     public VorpalStrikeSkill() {
@@ -40,34 +40,32 @@ public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public long getCooldownSeconds(int skillLevel) {
-        if (configFields != null && configFields.getCooldownSeconds() > 0)
-            return Math.max(1L, Math.round(configFields.calculateCooldown(skillLevel)));
-        // Reduce cooldown by 0.3% per level, min 4 seconds
-        double reduction = 1.0 - (skillLevel * 0.003);
-        return (long) Math.max(4.0, BASE_COOLDOWN * reduction);
+        return scaledCooldown(BASE_COOLDOWN, skillLevel);
     }
 
     @Override
     public boolean isOnCooldown(Player player) {
-        return playersOnCooldown.contains(player.getUniqueId());
+        return cooldownTasks.containsKey(player.getUniqueId());
     }
 
     @Override
     public void startCooldown(Player player, int skillLevel) {
         UUID uuid = player.getUniqueId();
-        playersOnCooldown.add(uuid);
+        endCooldown(player);
         long seconds = getCooldownSeconds(skillLevel);
 
-        new BukkitRunnable() {
+        BukkitRunnable expiry = new BukkitRunnable() {
             @Override
             public void run() {
-                playersOnCooldown.remove(uuid);
+                if (!cooldownTasks.remove(uuid, this)) return;
                 Player p = org.bukkit.Bukkit.getPlayer(uuid);
-                if (p != null && p.isOnline()) {
+                if (p == player && player.isOnline() && isActive(player)) {
                     p.sendMessage(DungeonsConfig.getVorpalStrikeReadyMessage());
                 }
             }
-        }.runTaskLater(MetadataHandler.PLUGIN, seconds * 20L);
+        };
+        expiry.runTaskLater(MetadataHandler.PLUGIN, seconds * 20L);
+        cooldownTasks.put(uuid, expiry);
     }
 
     @Override
@@ -77,7 +75,8 @@ public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public void endCooldown(Player player) {
-        playersOnCooldown.remove(player.getUniqueId());
+        BukkitRunnable task = cooldownTasks.remove(player.getUniqueId());
+        if (task != null) task.cancel();
     }
 
     @Override
@@ -102,15 +101,12 @@ public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
         }
 
         startCooldown(player, skillLevel);
-        incrementProcCount(player);
         SkillBonus.sendSkillActionBar(player, this);
     }
 
     /**
-     * Power budget: the target rate for this skill is the standard proc band, so it is now a
-     * frequent crit follow-up (a 1.75x hit at level 50, E = 0.267 * 0.75 = 0.20) rather than a
-     * 25 second nuke. The cooldown above was cut to match; at the old 25s cooldown a 1.75x
-     * payoff would have been strictly worse than any tier 1 skill.
+     * A crit follow-up worth 1.45x plus 0.006x per skill level (1.75x at level 50), on a 30 second
+     * cooldown that is 0.5% shorter per level (23 seconds at level 50).
      */
     private double getDamageMultiplier(int skillLevel) {
         // Base 1.45x + 0.006x per level, capped at 2.5x
@@ -142,7 +138,7 @@ public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
     public void removeBonus(Player player) {
         UUID uuid = player.getUniqueId();
         activePlayers.remove(uuid);
-        playersOnCooldown.remove(uuid);
+        endCooldown(player);
     }
 
     @Override
@@ -190,7 +186,8 @@ public class VorpalStrikeSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public void shutdown() {
-        playersOnCooldown.clear();
+        cooldownTasks.values().forEach(BukkitRunnable::cancel);
+        cooldownTasks.clear();
         activePlayers.clear();
     }
 }

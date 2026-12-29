@@ -24,10 +24,12 @@ import java.util.List;
 import java.util.UUID;
 
 public class CustomQuest extends Quest {
+    private static final long serialVersionUID = -797964699830430999L;
 
     @Getter
     private final String configurationFilename;
     private transient CustomQuestsConfigFields customQuestsConfigFields;
+    private transient PermissionAttachment temporaryPermissions;
 
     public CustomQuest(Player player, CustomQuestsConfigFields customQuestsConfigFields) {
         super(player, new QuestObjectives(new QuestReward(customQuestsConfigFields, player)), customQuestsConfigFields.getQuestLevel());
@@ -38,7 +40,25 @@ public class CustomQuest extends Quest {
         super.questTaker = customQuestsConfigFields.getTurnInNPC();
     }
 
+    private CustomQuest(UUID playerUUID, UUID questID, CustomQuestsConfigFields customQuestsConfigFields,
+                        QuestObjectives questObjectives, int questLevel, String questName) {
+        super(playerUUID, questID, questObjectives, questLevel);
+        this.customQuestsConfigFields = customQuestsConfigFields;
+        this.configurationFilename = customQuestsConfigFields.getFilename();
+        super.questName = questName;
+    }
+
+    /**
+     * Player-data persistence only: rebuilds a saved custom quest with its saved objectives, progress and reward,
+     * without re-reading objectives from the quest file. Giver, turn-in NPC and acceptance are set by the caller.
+     */
+    public static CustomQuest restore(UUID playerUUID, UUID questID, CustomQuestsConfigFields customQuestsConfigFields,
+                                      QuestObjectives questObjectives, int questLevel, String questName) {
+        return new CustomQuest(playerUUID, questID, customQuestsConfigFields, questObjectives, questLevel, questName);
+    }
+
     public static CustomQuest getQuest(String questFilename, Player player) {
+        if (!PlayerData.isInMemory(player)) return null;
         if (CustomQuestsConfig.getCustomQuests().get(questFilename) == null) return null;
         Quest quest = null;
         for (Quest iteratedQuest : PlayerData.getQuests(player.getUniqueId()))
@@ -48,11 +68,15 @@ public class CustomQuest extends Quest {
             }
         if (quest != null)
             return (CustomQuest) quest;
-        else
-            return new CustomQuest(player, CustomQuestsConfig.getCustomQuests().get(questFilename));
+        var fields = CustomQuestsConfig.getCustomQuests().get(questFilename);
+        if (!hasPermissionForQuest(player, fields)) return null;
+        for (Quest pending : pendingPlayerQuests.getOrDefault(player.getUniqueId(), List.of()))
+            if (pending instanceof CustomQuest custom && custom.configurationFilename.equals(questFilename)) return custom;
+        return new CustomQuest(player, fields);
     }
 
     public static Quest startQuest(String questID, Player player) {
+        if (!PlayerData.isInMemory(player)) return null;
         List<Quest> pendingQuests = pendingPlayerQuests.get(player.getUniqueId());
         UUID parsedQuestID;
         try {
@@ -71,14 +95,21 @@ public class CustomQuest extends Quest {
                 quest = iteratedQuest;
                 break;
             }
-        if (quest == null) {
+        if (!canAccept(player, quest)) {
             player.sendMessage(QuestsConfig.getInvalidQuestIdMessage().replace("$questId", questID));
             return null;
         }
-        QuestAcceptEvent questAcceptEvent = new QuestAcceptEvent(player, quest);
-        new EventCaller(questAcceptEvent);
-        if (questAcceptEvent.isCancelled()) return null;
-        return quest;
+        // Reserve the issued offer before callbacks, including callbacks that run another command.
+        pendingQuests.remove(quest);
+        try {
+            QuestAcceptEvent questAcceptEvent = new QuestAcceptEvent(player, quest);
+            new EventCaller(questAcceptEvent);
+            return questAcceptEvent.isCancelled() || !quest.isAccepted() ? null : quest;
+        } finally {
+            if (!quest.isAccepted() && pendingPlayerQuests.get(player.getUniqueId()) == pendingQuests
+                    && canAccept(player, quest)) pendingQuests.add(quest);
+            if (pendingQuests.isEmpty()) pendingPlayerQuests.remove(player.getUniqueId(), pendingQuests);
+        }
     }
 
     public CustomQuestsConfigFields getCustomQuestsConfigFields() {
@@ -86,7 +117,7 @@ public class CustomQuest extends Quest {
             this.customQuestsConfigFields = CustomQuestsConfig.getCustomQuests().get(configurationFilename);
         if (customQuestsConfigFields == null) {
             Logger.warn("Detected that Custom Quest " + configurationFilename + " got removed even though player "
-                    + Bukkit.getPlayer(getPlayerUUID()).getName() + " is still trying to complete it. This player's quest will now be wiped.");
+                    + getPlayerUUID() + " is still trying to complete it. This player's quest will now be wiped.");
             PlayerData.removeQuest(getPlayerUUID(), this);
             return null;
         }
@@ -94,20 +125,25 @@ public class CustomQuest extends Quest {
     }
 
     public void applyTemporaryPermissions(Player player) {
-        if (!getCustomQuestsConfigFields().getTemporaryPermissions().isEmpty()) {
-            PermissionAttachment permissionAttachment = player.addAttachment(MetadataHandler.PLUGIN);
-            for (String permission : getCustomQuestsConfigFields().getTemporaryPermissions())
-                permissionAttachment.setPermission(permission, true);
+        if (temporaryPermissions != null) return;
+        CustomQuestsConfigFields fields = getCustomQuestsConfigFields();
+        if (fields != null && !fields.getTemporaryPermissions().isEmpty()) {
+            temporaryPermissions = player.addAttachment(MetadataHandler.PLUGIN);
+            for (String permission : fields.getTemporaryPermissions())
+                temporaryPermissions.setPermission(permission, true);
         }
     }
 
+    public void releaseTemporaryPermissions() {
+        PermissionAttachment owned = temporaryPermissions;
+        temporaryPermissions = null;
+        if (owned != null) owned.remove();
+    }
+
     public void applyEndPermissions(Player player) {
-        if (!getCustomQuestsConfigFields().getTemporaryPermissions().isEmpty()) {
-            PermissionAttachment permissionAttachment = player.addAttachment(MetadataHandler.PLUGIN);
-            for (String permission : getCustomQuestsConfigFields().getTemporaryPermissions())
-                permissionAttachment.unsetPermission(permission);
-        }
-        if (!getCustomQuestsConfigFields().getQuestLockoutPermission().isEmpty()) {
+        releaseTemporaryPermissions();
+        CustomQuestsConfigFields fields = getCustomQuestsConfigFields();
+        if (fields != null && !fields.getQuestLockoutPermission().isEmpty()) {
             PlayerQuestCooldowns.addCooldown(player,
                     getCustomQuestsConfigFields().getQuestLockoutPermission(),
                     getCustomQuestsConfigFields().getQuestLockoutMinutes());
@@ -115,6 +151,12 @@ public class CustomQuest extends Quest {
     }
 
     public boolean hasPermissionForQuest(Player player) {
+        return hasPermissionForQuest(player, getCustomQuestsConfigFields());
+    }
+
+    /** Checks availability without creating a pending quest or notifying the player. */
+    public static boolean hasPermissionForQuest(Player player, CustomQuestsConfigFields customQuestsConfigFields) {
+        if (customQuestsConfigFields == null || !customQuestsConfigFields.isEnabled()) return false;
         if (PlayerQuestCooldowns.bypassesQuestRestrictions(player)) return true;
         if (customQuestsConfigFields.getQuestAcceptPermissions() != null && !
                 customQuestsConfigFields.getQuestAcceptPermissions().isEmpty())
@@ -128,7 +170,8 @@ public class CustomQuest extends Quest {
         // Check new lockout system (preferred) - if lockoutMinutes is configured, use the new system
         if (customQuestsConfigFields.getQuestLockoutMinutes() > 0) {
             // Only check the new lockout system, ignore old permission-based lockouts
-            return !QuestLockoutHandler.isLockedOut(player, configurationFilename, customQuestsConfigFields.getQuestName());
+            QuestLockout lockout = PlayerData.getQuestLockout(player.getUniqueId());
+            return lockout == null || !lockout.isLockedOut(customQuestsConfigFields.getFilename());
         }
 
         // If neither lockout system is configured, the quest is available.
@@ -148,6 +191,7 @@ public class CustomQuest extends Quest {
             if (event.getQuest() instanceof CustomQuest customQuest) {
                 CustomQuestsConfigFields customQuestsConfigFields = customQuest.getCustomQuestsConfigFields();
                 customQuest.applyEndPermissions(event.getPlayer());
+                if (customQuestsConfigFields == null) return;
                 List<String> completeDialog = customQuestsConfigFields.getQuestCompleteDialog();
                 if (completeDialog != null && !completeDialog.isEmpty())
                     if (!QuestDialogueBossBarManager.consumeRecentlyShownQuestCompleteDialog(event.getPlayer(), customQuest) &&

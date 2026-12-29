@@ -2,6 +2,7 @@ package com.magmaguy.elitemobs.mobconstructor;
 
 import com.magmaguy.elitemobs.EliteMobs;
 import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.elitemobs.api.internal.RemovalReason;
 import com.magmaguy.elitemobs.config.PeaceBannerConfig;
 import com.magmaguy.elitemobs.config.ValidWorldsConfig;
 import com.magmaguy.elitemobs.config.custombosses.CustomBossesConfig;
@@ -15,12 +16,14 @@ import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.peacebanner.PeaceBannerManager;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardFlagChecker;
-import com.magmaguy.magmacore.instance.MatchInstance;
+import com.magmaguy.magmacore.match.Match;
+import com.magmaguy.magmacore.match.MatchCore;
 import com.magmaguy.magmacore.util.Logger;
 import lombok.Getter;
 import lombok.Setter;
 import org.bukkit.*;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Zombie;
@@ -50,10 +53,10 @@ public class CustomSpawn {
     private World world;
     private TimedEvent timedEvent;
     private BukkitTask spawnLocationSearchTask;
+    private BukkitTask spawnTask;
     @Getter
     @Setter
     private Location spawnLocation;
-    @Setter
     private boolean keepTrying = true;
 
     /**
@@ -64,25 +67,39 @@ public class CustomSpawn {
      * @return true if mob spawning is disabled, false otherwise
      */
     private static boolean isMobSpawningDisabled(World world) {
-        Boolean spawnMobs = getMobSpawningRuleValue(world, "SPAWN_MOBS");
+        Boolean spawnMobs = getMobSpawningRuleValue(world, SpawnMobsRule.RULE);
         if (spawnMobs != null) {
             return Boolean.FALSE.equals(spawnMobs);
         }
-        Boolean legacyRule = getMobSpawningRuleValue(world, "DO_MOB_SPAWNING");
+        Boolean legacyRule = getMobSpawningRuleValue(world, DoMobSpawningRule.RULE);
         return Boolean.FALSE.equals(legacyRule);
     }
 
-    @SuppressWarnings("unchecked")
-    private static Boolean getMobSpawningRuleValue(World world, String fieldName) {
+    /*
+    The game rule constants are looked up by name once instead of by reflection for every player on every location
+    attempt. Each holder resolves on first use, so the legacy rule is only looked up when the new one is missing.
+     */
+    private static final class SpawnMobsRule {
+        private static final GameRule<?> RULE = resolveGameRule("SPAWN_MOBS");
+    }
+
+    private static final class DoMobSpawningRule {
+        private static final GameRule<?> RULE = resolveGameRule("DO_MOB_SPAWNING");
+    }
+
+    private static GameRule<?> resolveGameRule(String fieldName) {
         try {
             Object fieldValue = GameRule.class.getField(fieldName).get(null);
-            if (!(fieldValue instanceof GameRule<?> gameRule)) {
-                return null;
-            }
-            return world.getGameRuleValue((GameRule<Boolean>) gameRule);
+            return fieldValue instanceof GameRule<?> gameRule ? gameRule : null;
         } catch (ReflectiveOperationException ignored) {
             return null;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Boolean getMobSpawningRuleValue(World world, GameRule<?> gameRule) {
+        if (gameRule == null) return null;
+        return world.getGameRuleValue((GameRule<Boolean>) gameRule);
     }
 
     /**
@@ -103,7 +120,7 @@ public class CustomSpawn {
                 Logger.warn("Attempted to pass invalid boss into CustomSpawn: " + bossString);
                 return;
             }
-            CustomBossEntity customBossEntity = new CustomBossEntity(customBossesConfigFields);
+            CustomBossEntity customBossEntity = CustomBossEntity.forEvent(customBossesConfigFields);
             customBossEntities.add(customBossEntity);
             customBossEntity.setCustomSpawn(this);
         });
@@ -116,27 +133,50 @@ public class CustomSpawn {
             return;
         }
         customBossEntities.add(customBossEntity);
+        customBossEntity.setCustomSpawn(this);
     }
 
+    public void setKeepTrying(boolean keepTrying) {
+        this.keepTrying = keepTrying;
+        if (keepTrying) return;
+        if (spawnLocationSearchTask != null) {
+            spawnLocationSearchTask.cancel();
+            spawnLocationSearchTask = null;
+        }
+        if (spawnTask != null) {
+            spawnTask.cancel();
+            spawnTask = null;
+        }
+        releaseSummoningEntities();
+    }
+
+    /** Returns the first usable feet height, or Integer.MIN_VALUE if no height fits. */
     public static int getHighestValidBlock(Location location, int highestYLevel) {
-        int height = location.getBlockY() - 1;
-        //todo: when the Minecraft max height goes over 256 (and under 0) this will need to get reviewed
-        while (height < 256) {
-            height++;
-            if (height > highestYLevel)
-                return -1;
-            Location floorLocation = new Location(location.getWorld(), location.getX(), height - 1, location.getZ());
-            if (floorLocation.getBlock().isPassable())
-                continue;
-            Location tempLocation = new Location(location.getWorld(), location.getX(), height, location.getZ());
-            if (!tempLocation.getBlock().getType().isAir())
-                continue;
-            Location locationAbove = new Location(location.getWorld(), location.getX(), height + 1, location.getZ());
-            if (!locationAbove.getBlock().getType().isAir())
-                continue;
+        World world = location.getWorld();
+        if (world == null) return Integer.MIN_VALUE;
+        int maximum = Math.min(highestYLevel, world.getMaxHeight() - 2);
+        for (int height = Math.max(location.getBlockY(), world.getMinHeight() + 1); height <= maximum; height++) {
+            if (world.getBlockAt(location.getBlockX(), height - 1, location.getBlockZ()).isPassable()) continue;
+            if (!world.getBlockAt(location.getBlockX(), height, location.getBlockZ()).getType().isAir()) continue;
+            if (!world.getBlockAt(location.getBlockX(), height + 1, location.getBlockZ()).getType().isAir()) continue;
             return height;
         }
-        return -100;
+        return Integer.MIN_VALUE;
+    }
+
+    /**
+     * Returns where a mob stands on the column's surface, or null if that surface is a treetop, lava or water
+     * (unless water is allowed), or something solid fills the two blocks above it.
+     */
+    private static Location getSurfaceLocation(Location location, boolean canSpawnOnWater) {
+        //The no-leaves heightmap skips tree canopies, so a forest column resolves to the forest floor
+        Block ground = location.getWorld().getHighestBlockAt(location, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        //Non-solid blocks in this heightmap are fluids: water, lava and water plants
+        if (!ground.getType().isSolid() && !(canSpawnOnWater && ground.getType() == Material.WATER)) return null;
+        //Under a canopy or at the top of a trunk the leaves fill the space above the ground
+        Block feet = ground.getRelative(BlockFace.UP);
+        if (feet.getType().isSolid() || feet.getRelative(BlockFace.UP).getType().isSolid()) return null;
+        return feet.getLocation().add(0.5, 0, 0.5);
     }
 
     public void queueSpawn() {
@@ -144,18 +184,19 @@ public class CustomSpawn {
             Bukkit.getScheduler().runTask(MetadataHandler.PLUGIN, this::queueSpawn);
             return;
         }
+        if (!keepTrying) return;
         if (spawnLocation == null) generateCustomSpawn();
         else spawn();
     }
 
     private void spawn() {
-        //Pass back to sync if it's in async
-        new BukkitRunnable() {
+        if (!keepTrying || spawnTask != null) return;
+        spawnTask = new BukkitRunnable() {
             @Override
             public void run() {
                 if (spawnLocation == null || spawnLocation.getWorld() == null) {
-                    Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, CustomSpawn.this::generateCustomSpawn, 1);
-                    cancel();
+                    scheduleLocationSearchRetry(1L);
+                    stopSpawning();
                     return;
                 }
 
@@ -168,39 +209,59 @@ public class CustomSpawn {
                     if (!MoonPhaseDetector.detectMoonPhase(spawnLocation.getWorld()).equals(customSpawnConfigFields.getMoonPhase()))
                         return;
 
+                if (!keepTrying) {
+                    stopSpawning();
+                    releaseSummoningEntities();
+                    return;
+                }
+                if (timedEvent == null) spawnPreparedBosses();
+                else timedEvent.trySpawn(this::spawnPreparedBosses);
+            }
+
+            private void spawnPreparedBosses() {
                 //One last check
                 //Last line of defense - spawn a test mob. If some unknown protection system prevents spawning it should prevent this
                 LivingEntity testEntity = spawnLocation.getWorld().spawn(spawnLocation, Zombie.class, spawnEntity -> spawnEntity.setAdult());
                 if (!testEntity.isValid()) {
                     spawnLocation = null;
                     //Run 1 tick later to make sure it doesn't get stuck trying over and over again in the same tick
-                    Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, () -> generateCustomSpawn(), 1);
-                    cancel();
+                    scheduleLocationSearchRetry(1L);
+                    stopSpawning();
                     return;
                 }
                 testEntity.remove();
 
                 if (!keepTrying) {
-                    cancel();
+                    stopSpawning();
                     releaseSummoningEntities();
                     return;
                 }
 
                 if (PeaceBannerConfig.isSuppressEvents() && PeaceBannerManager.isProtected(spawnLocation)) {
-                    cancel();
+                    stopSpawning();
                     if (timedEvent != null) timedEvent.queueEvent();
+                    else setKeepTrying(false);
                     return;
                 }
 
-                for (CustomBossEntity customBossEntity : customBossEntities)
+                for (CustomBossEntity customBossEntity : customBossEntities) {
                     if (!customBossEntity.exists())
                         customBossEntity.spawn(spawnLocation, isEvent);
+                    if (!keepTrying || (timedEvent == null && !customBossEntity.exists())) {
+                        customBossEntity.remove(RemovalReason.REINFORCEMENT_CULL);
+                        break;
+                    }
+                }
 
-                cancel();
+                stopSpawning();
 
                 if (timedEvent != null)
                     timedEvent.queueEvent();
+            }
 
+            private void stopSpawning() {
+                cancel();
+                spawnTask = null;
             }
         }.runTaskTimer(MetadataHandler.PLUGIN, 0, 1);
     }
@@ -215,7 +276,8 @@ public class CustomSpawn {
             releaseSummoningEntities();
             return;
         }
-        if (timedEvent != null && System.currentTimeMillis() < TimedEvent.getNextEventStartMinimum()) {
+        if (timedEvent != null && (!timedEvent.startConditions.areValid()
+                || System.currentTimeMillis() < TimedEvent.getNextEventStartMinimum())) {
             scheduleLocationSearchRetry();
             return;
         }
@@ -255,11 +317,15 @@ public class CustomSpawn {
     }
 
     private void scheduleLocationSearchRetry() {
+        scheduleLocationSearchRetry(20L * 60L);
+    }
+
+    private void scheduleLocationSearchRetry(long delay) {
         if (!keepTrying || spawnLocationSearchTask != null) return;
         spawnLocationSearchTask = Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, () -> {
             spawnLocationSearchTask = null;
             generateCustomSpawn();
-        }, 20L * 60L);
+        }, delay);
     }
 
     private void releaseSummoningEntities() {
@@ -286,7 +352,7 @@ public class CustomSpawn {
 
         //If there are no players online, don't spawn anything - this condition shouldn't be reachable in the first place
         if (Bukkit.getOnlinePlayers().isEmpty()) {
-            keepTrying = false;
+            setKeepTrying(false);
             if (timedEvent != null)
                 timedEvent.end();
             return null;
@@ -301,8 +367,8 @@ public class CustomSpawn {
                 if (!ValidWorldsConfig.getValidWorlds().contains(playerLocation.getWorld().getName()))
                     continue;
                 boolean isInMatch = false;
-                for (MatchInstance instance : MatchInstance.getInstances())
-                    if (instance.isInRegion(playerLocation)) {
+                for (Match match : MatchCore.matches())
+                    if (match.contains(playerLocation)) {
                         isInMatch = true;
                         break;
                     }
@@ -349,14 +415,15 @@ public class CustomSpawn {
         if (world == null || !world.isChunkLoaded(location.getBlockX() >> 4, location.getBlockZ() >> 4))
             return null;
 
-        if (!customSpawnConfigFields.getValidBiomesStrings().isEmpty() && !customSpawnConfigFields.getValidBiomesStrings().contains(location.getBlock().getBiome()))
+        if (!customSpawnConfigFields.getValidBiomes().isEmpty() && !customSpawnConfigFields.getValidBiomes().contains(location.getBlock().getBiome()))
             return null;
 
         //Set Y level - Location isn't final yet
-        if (customSpawnConfigFields.isSurfaceSpawn())
+        if (customSpawnConfigFields.isSurfaceSpawn()) {
             //this won't work for Nether environments, but who wants surface spawns on the Nether?
-            location = Objects.requireNonNull(location.getWorld()).getHighestBlockAt(location).getLocation().add(new Vector(0.5, 1, 0.5));
-        else if (customSpawnConfigFields.isUndergroundSpawn()) {
+            location = getSurfaceLocation(location, customSpawnConfigFields.isCanSpawnOnWater());
+            if (location == null) return null;
+        } else if (customSpawnConfigFields.isUndergroundSpawn()) {
             int highestBlockYAt = Objects.requireNonNull(location.getWorld()).getHighestBlockYAt(location);
             Location undergroundLocation = null;
             //Let's hope there's caves
@@ -394,9 +461,12 @@ public class CustomSpawn {
             }
             if (undergroundLocation == null) return null;
             location = undergroundLocation;
-        } else
+        } else {
             //Straight upwards check
-            location.setY(getHighestValidBlock(location, getHighestValidBlock(location, customSpawnConfigFields.getHighestYLevel())));
+            int height = getHighestValidBlock(location, customSpawnConfigFields.getHighestYLevel());
+            if (height == Integer.MIN_VALUE) return null;
+            location.setY(height);
+        }
 
         //Prevent spawning right on top of players
         assert world != null;
@@ -409,7 +479,7 @@ public class CustomSpawn {
             return null;
 
         //Custom height check
-        if (location.getY() == -100 || location.getY() > customSpawnConfigFields.getHighestYLevel() || location.getY() < customSpawnConfigFields.getLowestYLevel())
+        if (location.getY() > customSpawnConfigFields.getHighestYLevel() || location.getY() < customSpawnConfigFields.getLowestYLevel())
             return null;
 
         //Check WorldGuard flags

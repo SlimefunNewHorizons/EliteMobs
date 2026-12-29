@@ -1,12 +1,18 @@
 package com.magmaguy.elitemobs.wormhole;
 
 import com.magmaguy.elitemobs.MetadataHandler;
+import com.magmaguy.elitemobs.PluginState;
 import com.magmaguy.elitemobs.api.PlayerTeleportEvent;
+import com.magmaguy.elitemobs.commands.DungeonCommands;
 import com.magmaguy.elitemobs.config.CommandMessagesConfig;
 import com.magmaguy.elitemobs.config.InitializeConfig;
 import com.magmaguy.elitemobs.config.WormholesConfig;
+import com.magmaguy.elitemobs.dungeons.EMPackage;
+import com.magmaguy.elitemobs.dungeons.WorldInstancedDungeonPackage;
 import com.magmaguy.elitemobs.economy.EconomyHandler;
+import com.magmaguy.elitemobs.instanced.InstancePlayerMovement;
 import com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns;
+import com.magmaguy.elitemobs.transport.TransportModule;
 import com.magmaguy.elitemobs.utils.DiscordLinks;
 import com.magmaguy.magmacore.util.ChunkLocationChecker;
 import com.magmaguy.magmacore.util.Logger;
@@ -25,7 +31,7 @@ import org.bukkit.scheduler.BukkitTask;
 import java.util.*;
 
 public class WormholeManager {
-    // Static cooldown time in seconds (20 seconds)
+    // Minimum cooldown time in seconds
     private static final long COOLDOWN_DURATION_SECONDS = 5;
     // Distance for player-specific particle rendering
     private static final double PARTICLE_RENDER_DISTANCE = 30.0;
@@ -39,6 +45,10 @@ public class WormholeManager {
     // Concurrent map: mutated from listeners while the per-tick task copies its values; the plain
     // HashMap shared the same mid-copy ArrayIndexOutOfBoundsException risk as wormholeEntries.
     private final Map<UUID, PlayerWormholeData> playerTeleportData = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<UUID> activeTravel = new HashSet<>();
+    // Retain uncertain economy outcomes across an EM reload; never replay an ambiguous mutation.
+    private static final Map<UUID, TravelRecovery> unresolvedTravel = new HashMap<>();
+    private record TravelRecovery(double amount, String status, String wormhole) { }
     private BukkitTask wormholeTask;
     private static final int TELEPORT_CHECK_INTERVAL = 5; // Check teleports every 5 ticks
     private int tickCounter = 0;
@@ -82,7 +92,10 @@ public class WormholeManager {
 
         double maxDistanceSquared = PARTICLE_RENDER_DISTANCE * PARTICLE_RENDER_DISTANCE;
 
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        for (org.bukkit.entity.Entity entity : wormholeLocation.getWorld().getNearbyEntities(
+                wormholeLocation, PARTICLE_RENDER_DISTANCE, PARTICLE_RENDER_DISTANCE,
+                PARTICLE_RENDER_DISTANCE, candidate -> candidate instanceof Player)) {
+            Player player = (Player) entity;
             if (player.getWorld().equals(wormholeLocation.getWorld()) &&
                     player.getLocation().distanceSquared(wormholeLocation) <= maxDistanceSquared) {
                 nearbyPlayers.add(player);
@@ -93,58 +106,101 @@ public class WormholeManager {
     }
 
     /**
-     * Checks if any players should be teleported by this wormhole
+     * Checks if any players should be teleported by this wormhole. Package-private so tests drive the real gate.
      */
-    private void checkForTeleports(WormholeEntry wormholeEntry, List<Player> nearbyPlayers) {
+    void checkForTeleports(WormholeEntry wormholeEntry, List<Player> nearbyPlayers) {
+        // During startup and reloads, transport and packages may not be ready; don't trigger or set cooldowns yet.
+        if (MetadataHandler.pluginState != PluginState.INITIALIZED) return;
         double teleportDistanceSquared = Math.pow(TELEPORT_DISTANCE_MULTIPLIER * wormholeEntry.getWormhole().getWormholeConfigFields().getSizeMultiplier(), 2);
         for (Player player : nearbyPlayers) {
-            if (player.getLocation().distanceSquared(wormholeEntry.getLocation()) > teleportDistanceSquared)
+            if (player.getWorld() != wormholeEntry.getLocation().getWorld()
+                    || player.getLocation().distanceSquared(wormholeEntry.getLocation()) > teleportDistanceSquared)
                 continue;
-            if (!canPlayerTeleport(wormholeEntry, player)) continue;
-            teleportPlayer(wormholeEntry, player);
+            switch (teleportGate(wormholeEntry, player)) {
+                case OPEN -> teleportPlayer(wormholeEntry, player);
+                case LOCKED -> sendLockedFeedback(wormholeEntry, player);
+                case SILENT -> { }
+            }
         }
     }
 
+    private enum TeleportGate { OPEN, SILENT, LOCKED }
+
     /**
-     * Checks if a player can teleport through a wormhole
+     * Whether a player standing in a wormhole goes through it. Travel in progress, flight transit and the cooldown keep
+     * the player silent; a missing permission is answered once per approach by {@link #sendLockedFeedback}.
      */
-    private boolean canPlayerTeleport(WormholeEntry wormholeEntry, Player player) {
-        // Check permissions
-        if (!PlayerQuestCooldowns.getBypassedPlayers().contains(player) &&
-                wormholeEntry.getWormhole().getWormholeConfigFields().getPermission() != null &&
-                !wormholeEntry.getWormhole().getWormholeConfigFields().getPermission().isEmpty() &&
-                !player.hasPermission(wormholeEntry.getWormhole().getWormholeConfigFields().getPermission())) {
-            return false;
+    private TeleportGate teleportGate(WormholeEntry wormholeEntry, Player player) {
+        UUID playerId = player.getUniqueId();
+        if (activeTravel.contains(playerId) || unresolvedTravel.containsKey(playerId)) return TeleportGate.SILENT;
+        // Flight paths can pass through portals; a rider must not be teleported off the mount or reopen a menu.
+        if (TransportModule.isInTransit(player)) return TeleportGate.SILENT;
+        PlayerWormholeData cooldown = playerTeleportData.get(playerId);
+        if (cooldown != null && !cooldown.canTeleport()) return TeleportGate.SILENT;
+        if (!PlayerQuestCooldowns.mayEnter(player, wormholeEntry.getWormhole().getWormholeConfigFields().getPermission()))
+            return TeleportGate.LOCKED;
+        return TeleportGate.OPEN;
+    }
+
+    /**
+     * Tells a player without the wormhole's permission why nothing happens (EliteMobs#253). The cooldown makes it once
+     * per approach rather than every check. No teleport, payment, blindness or dungeon menu.
+     */
+    private void sendLockedFeedback(WormholeEntry sourceEntry, Player player) {
+        addPlayerToCooldown(player, sourceEntry);
+        WormholeEntry destinationEntry = otherEnd(sourceEntry);
+        EMPackage uninstalledPackage = destinationEntry == null ? null : destinationEntry.getUninstalledDestinationPackage();
+        if (uninstalledPackage != null) {
+            sendNotInstalled(player, uninstalledPackage);
+            return;
         }
+        player.sendMessage(WormholesConfig.getWormholeLockedMessage());
+    }
 
-        // Check currency
-        if (wormholeEntry.getWormhole().getWormholeConfigFields().getCoinCost() > 0) {
-            double coinCost = wormholeEntry.getWormhole().getWormholeConfigFields().getCoinCost();
+    /** The end a player stepping into {@code sourceEntry} would travel to; null for a one-ended flight portal. */
+    private static WormholeEntry otherEnd(WormholeEntry sourceEntry) {
+        Wormhole wormhole = sourceEntry.getWormhole();
+        return sourceEntry == wormhole.getWormholeEntry1() ? wormhole.getWormholeEntry2() : wormhole.getWormholeEntry1();
+    }
 
-            if (EconomyHandler.checkCurrency(player.getUniqueId()) < coinCost) {
-                player.sendMessage(WormholesConfig.getInsufficientCurrencyForWormholeMessage()
-                        .replace("$amount", EconomyHandler.formatCurrency(coinCost)));
-                return false;
-            }
-
-            EconomyHandler.subtractCurrency(player.getUniqueId(), coinCost);
-        }
-
-        PlayerWormholeData playerWormholeData = playerTeleportData.get(player.getUniqueId());
-        return playerWormholeData == null || playerWormholeData.canTeleport();
+    private void sendNotInstalled(Player player, EMPackage uninstalledPackage) {
+        player.sendMessage(WormholesConfig.getDungeonNotInstalledMessage()
+                .replace("$dungeonID", uninstalledPackage.getContentPackagesConfigFields().getName()));
+        if (player.isOp() || player.hasPermission("elitemobs.*")) sendDownloadHint(player);
     }
 
     /**
      * Teleports a player through a wormhole
      */
     private void teleportPlayer(WormholeEntry sourceEntry, Player player) {
-        // Determine destination wormhole
-        WormholeEntry destinationEntry;
+        // Flight portals open their node's flight menu instead of teleporting, charging or blinding.
+        var fields = sourceEntry.getWormhole().getWormholeConfigFields();
+        if (fields.isFlightPortal()) {
+            addPlayerToCooldown(player, sourceEntry); // Step out and back in to reopen the menu.
+            var transport = TransportModule.get();
+            if (transport == null) { Logger.sendMessage(player, com.magmaguy.elitemobs.config.TransportConfig.getFlightsUnavailableMessage()); return; }
+            Location anchor = sourceEntry.getLocation().clone();
+            // The flight's countdown, direct or picked from the menu, tolerates settling into the portal; only leaving it cancels.
+            double departureRadius = TELEPORT_DISTANCE_MULTIPLIER * fields.getSizeMultiplier() + SAFE_DISTANCE;
+            transport.openFlightPoint(player, () -> anchor, fields.getFlightNetwork(), fields.getFlightNode(),
+                    fields.getFlightDestination(), anchor, departureRadius);
+            return;
+        }
 
-        if (sourceEntry == sourceEntry.getWormhole().getWormholeEntry1()) {
-            destinationEntry = sourceEntry.getWormhole().getWormholeEntry2();
-        } else {
-            destinationEntry = sourceEntry.getWormhole().getWormholeEntry1();
+        WormholeEntry destinationEntry = otherEnd(sourceEntry);
+        // Only one-ended flight portals lack a second entry, and they returned above.
+        if (destinationEntry == null) return;
+
+        // An installed instanced dungeon has no fixed teleport location: start its normal entry flow
+        // (difficulty browser, party and ready check) before any payment or teleport. Uninstalled ones
+        // fall through to the missing-portal message and download hint below.
+        String destinationKey = destinationEntry.getLocationString();
+        if (destinationKey != null && !destinationKey.contains(",")
+                && EMPackage.getEmPackages().get(destinationKey) instanceof WorldInstancedDungeonPackage instancedPackage
+                && instancedPackage.isInstalled()) {
+            addPlayerToCooldown(player, sourceEntry);
+            DungeonCommands.teleport(player, destinationKey);
+            return;
         }
 
         Location destination = destinationEntry.getLocation();
@@ -159,6 +215,15 @@ public class WormholeManager {
             }
         }
         if (destinationInvalid) {
+            // Once per approach: without the cooldown a player standing in the portal got this every check.
+            addPlayerToCooldown(player, sourceEntry);
+            // Decided now rather than from what the entry stored when it was built: wormholes load before packages, and
+            // a package can be installed or removed afterwards.
+            EMPackage uninstalledPackage = destinationEntry.getUninstalledDestinationPackage();
+            if (uninstalledPackage != null) {
+                sendNotInstalled(player, uninstalledPackage);
+                return;
+            }
             // Check destination entry for messages first (it's the broken side), then source entry
             String missingMessage = destinationEntry.getPortalMissingMessage();
             if (missingMessage == null) missingMessage = sourceEntry.getPortalMissingMessage();
@@ -183,22 +248,79 @@ public class WormholeManager {
             return;
         }
 
-        // Add player to cooldown and track destination BEFORE teleport
-        // to prevent double teleports
-        addPlayerToCooldown(player, destinationEntry);
-
-        // Clone location to ensure we have a stable copy
-        final Location finalDestination = destination.clone();
-
-        // Perform teleport on the main thread
-        if (sourceEntry.getWormhole().getWormholeConfigFields().isBlindPlayer()) {
-            player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, 20 * 2, 0));
+        UUID playerId = player.getUniqueId();
+        if (!activeTravel.add(playerId)) return;
+        double price = sourceEntry.getWormhole().getWormholeConfigFields().getCoinCost();
+        if (!Double.isFinite(price) || price < 0) {
+            activeTravel.remove(playerId);
+            Logger.warn("Invalid wormhole price in " + sourceEntry.getWormhole().getWormholeConfigFields().getFilename());
+            return;
         }
-
-        // Use PlayerTeleportEvent to trigger dungeon music and other listeners
-        PlayerTeleportEvent.teleportPlayer(player, finalDestination);
+        Location target = destination.clone();
+        boolean paid = false;
+        boolean arrived = false;
+        try {
+            if (price > 0) {
+                try {
+                    paid = EconomyHandler.tryWithdraw(playerId, price);
+                } catch (RuntimeException uncertain) {
+                    retainRecovery(playerId, price, "withdrawal-unknown", sourceEntry, uncertain);
+                    return;
+                }
+                if (!paid) {
+                    player.sendMessage(WormholesConfig.getInsufficientCurrencyForWormholeMessage()
+                            .replace("$amount", EconomyHandler.formatCurrency(price)));
+                    return;
+                }
+            }
+            // Instance copies move players inside their match world, where only match-aware movement is accepted.
+            boolean accepted = sourceEntry.getWormhole().isInstanceCopy()
+                    ? InstancePlayerMovement.teleportWithinWorld(player, target,
+                    org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN)
+                    : PlayerTeleportEvent.teleportPlayer(player, target);
+            arrived = accepted && atDestination(player, target);
+        } catch (RuntimeException failure) {
+            // A post-teleport listener can fail after movement committed.
+            arrived = atDestination(player, target);
+            Logger.warn("Wormhole travel failed for " + playerId + ": " + failure);
+        } finally {
+            if (paid && !arrived) {
+                try {
+                    if (!EconomyHandler.refundPayment(playerId, price))
+                        retainRecovery(playerId, price, "refund-rejected", sourceEntry, null);
+                } catch (RuntimeException uncertain) {
+                    retainRecovery(playerId, price, "refund-unknown", sourceEntry, uncertain);
+                }
+            }
+            try {
+                if (arrived) addPlayerToCooldown(player, destinationEntry);
+            } finally {
+                activeTravel.remove(playerId);
+            }
+        }
+        if (!arrived) return;
+        if (sourceEntry.getWormhole().getWormholeConfigFields().isBlindPlayer())
+            player.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, 20 * 2, 0));
         player.playSound(player.getLocation(), Sound.BLOCK_RESPAWN_ANCHOR_CHARGE, 1f, 1f);
         player.setFlying(false);
+    }
+
+    private static boolean atDestination(Player player, Location destination) {
+        Location actual = player.getLocation();
+        return actual.getWorld() == destination.getWorld() && actual.distanceSquared(destination) < 1.0e-6;
+    }
+
+    private static void retainRecovery(UUID playerId, double amount, String status,
+                                       WormholeEntry source, RuntimeException failure) {
+        String filename = source.getWormhole().getWormholeConfigFields().getFilename();
+        unresolvedTravel.put(playerId, new TravelRecovery(amount, status, filename));
+        Player player = Bukkit.getPlayer(playerId);
+        if (player != null) Logger.sendMessage(player,
+                "&cWormhole payment could not be settled. Contact an administrator before trying again.");
+        Logger.warn("Wormhole payment requires manual reconciliation: player=" + playerId
+                + ", amount=" + amount + ", status=" + status + ", wormhole=" + filename
+                + (failure == null ? "" : ", failure=" + failure)
+                + ". Further wormhole travel is blocked for this player; no automatic payment retry.");
     }
 
     private void sendDownloadHint(Player player) {
@@ -224,6 +346,7 @@ public class WormholeManager {
     }
 
     public void addPlayerToCooldown(Player player, Location destination) {
+        if (activeTravel.contains(player.getUniqueId())) return;
         WormholeEntry destinationEntry = null;
         for (WormholeEntry wormholeEntry : WormholeEntry.getWormholeEntries()) {
             try {
@@ -264,6 +387,8 @@ public class WormholeManager {
 
         // Reset singleton to allow clean restart
         instance = null;
+        unresolvedTravel.forEach((playerId, recovery) -> Logger.warn(
+                "Unresolved wormhole payment at shutdown: " + playerId + " " + recovery));
     }
 
     /**
@@ -331,7 +456,7 @@ public class WormholeManager {
 
         public PlayerWormholeData(Player player, WormholeEntry destinationWormhole, long timeStamp) {
             this.player = player;
-            this.destination = destinationWormhole.getLocation();
+            this.destination = destinationWormhole.getLocation().clone();
             this.timeStamp = timeStamp;
             this.wormholeEntry = destinationWormhole;
         }
@@ -343,7 +468,7 @@ public class WormholeManager {
 
         //Has to run on the tick to see the distance. Should be efficient.
         public void tick() {
-            if (isHasLeftTeleportRadius() && enoughTimeHasPassed()) playerTeleportData.remove(player.getUniqueId());
+            if (isHasLeftTeleportRadius() && enoughTimeHasPassed()) playerTeleportData.remove(player.getUniqueId(), this);
         }
 
         private boolean enoughTimeHasPassed() {
@@ -353,9 +478,9 @@ public class WormholeManager {
         private boolean isHasLeftTeleportRadius() {
             if (hasLeftTeleportRadius) return true;
             try {
-                if (!player.getWorld().equals(destination.getWorld())) return false;
+                if (!player.getWorld().equals(destination.getWorld())) return hasLeftTeleportRadius = true;
             } catch (IllegalArgumentException e) {
-                return false;
+                return hasLeftTeleportRadius = true;
             }
             if (destination.distanceSquared(player.getLocation()) > Math.pow(TELEPORT_DISTANCE_MULTIPLIER * wormholeEntry.getWormhole().getWormholeConfigFields().getSizeMultiplier() + SAFE_DISTANCE, 2))
                 return hasLeftTeleportRadius = true;

@@ -80,9 +80,17 @@ final class ScriptWorldActionExecutor {
         boolean aiEnabled = action.getBlueprint().getBValue();
         int duration = action.getBlueprint().getDuration().getValue();
 
-        action.getTargets(scriptActionData).forEach(target -> TimedScriptStateManager.apply(
-                target.getUniqueId(), "mob_ai", aiEnabled, duration,
-                target::hasAI, target::setAI));
+        action.getTargets(scriptActionData).forEach(target -> {
+            TimedScriptStateManager.apply(target.getUniqueId(), "mob_ai", aiEnabled, duration,
+                    () -> {
+                        EliteEntity elite = resolveStateOwner(scriptActionData, target);
+                        return elite == null ? target.hasAI() : elite.isAIEnabled();
+                    },
+                    value -> {
+                        EliteEntity elite = resolveStateOwner(scriptActionData, target);
+                        if (elite == null) target.setAI(value); else elite.setAIEnabled(value);
+                    });
+        });
     }
 
     /**
@@ -96,13 +104,33 @@ final class ScriptWorldActionExecutor {
 
         action.getTargets(scriptActionData).forEach(target -> {
             if (target instanceof Mob mob) {
-                TimedScriptStateManager.apply(
-                        mob.getUniqueId(), "mob_aware", aware, duration,
-                        mob::isAware, mob::setAware);
+                TimedScriptStateManager.apply(mob.getUniqueId(), "mob_aware", aware, duration,
+                        () -> {
+                            EliteEntity elite = resolveStateOwner(scriptActionData, mob);
+                            return elite == null ? mob.isAware() : elite.isAware();
+                        },
+                        value -> {
+                            EliteEntity elite = resolveStateOwner(scriptActionData, mob);
+                            if (elite == null) mob.setAware(value); else elite.setAware(value);
+                        });
             } else {
                 Logger.warn("SET_MOB_AWARE action must target mobs! Problematic script: '" + action.getBlueprint().getScriptName() + "' in file '" + action.getBlueprint().getScriptFilename() + "'");
             }
         });
+    }
+
+    private EliteEntity resolveStateOwner(ScriptActionData data, LivingEntity body) {
+        if (body.isDead()) return null;
+        // Spawn actions precede tracker publication, but already know their actor.
+        EliteEntity owner = data.getEliteEntity();
+        if (ownsBody(owner, body)) return owner;
+        owner = EntityTracker.getEliteMobEntity(body);
+        // Recheck at expiry: an old body's tag can still identify a replacement actor.
+        return ownsBody(owner, body) ? owner : null;
+    }
+
+    private boolean ownsBody(EliteEntity owner, LivingEntity body) {
+        return owner != null && (owner.getLivingEntity() == body || owner.getUnsyncedLivingEntity() == body);
     }
 
     /**
@@ -130,7 +158,7 @@ final class ScriptWorldActionExecutor {
      */
     void runPush(ScriptActionData scriptActionData) {
         Vector velocity = action.getBlueprint().getScriptRelativeVectorBlueprint() != null
-                ? new ScriptRelativeVector(action.getBlueprint().getScriptRelativeVectorBlueprint(), action.runtimeOwner(), scriptActionData.getEliteEntity().getLocation()).getVector(scriptActionData)
+                ? new ScriptRelativeVector(action.getBlueprint().getScriptRelativeVectorBlueprint(), action.runtimeOwner(), scriptActionData.bossLocation()).getVector(scriptActionData)
                 : action.getBlueprint().getVValue();
 
         // Ensure velocity is finite, otherwise default to zero vector
@@ -248,24 +276,10 @@ final class ScriptWorldActionExecutor {
         int duration = action.getBlueprint().getDuration().getValue();
 
         action.getTargets(scriptActionData).forEach(target -> {
-            if (target instanceof Player player) {
-                UUID playerId = player.getUniqueId();
-                TimedScriptStateManager.apply(
-                        playerId, "invulnerable", new PlayerInvulnerability(
-                                invulnerable, invulnerable), duration,
-                        () -> new PlayerInvulnerability(
-                                player.isInvulnerable(),
-                                ScriptAction.getInvulnerablePlayers().contains(playerId)),
-                        state -> {
-                            player.setInvulnerable(state.invulnerable());
-                            if (state.scriptOwned()) ScriptAction.getInvulnerablePlayers().add(playerId);
-                            else ScriptAction.getInvulnerablePlayers().remove(playerId);
-                        });
-            } else {
-                TimedScriptStateManager.apply(
-                        target.getUniqueId(), "invulnerable", invulnerable, duration,
-                        target::isInvulnerable, target::setInvulnerable);
-            }
+            // Without a duration the change is permanent. Tracking it under the action would hold the
+            // entity, and through it a closed instance world, in memory until shutdown.
+            if (duration > 0) TimedScriptStateManager.applyInvulnerability(action, target, invulnerable, duration);
+            else TimedScriptStateManager.setInvulnerability(target, invulnerable);
         });
     }
 
@@ -279,7 +293,7 @@ final class ScriptWorldActionExecutor {
         int duration = action.getBlueprint().getDuration().getValue();
 
         action.getTargets(scriptActionData).forEach(target -> {
-            EliteEntity bossEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity bossEntity = scriptActionData.eliteOf(target);
             if (bossEntity != null) {
                 for (String tag : tags) {
                     TimedScriptStateManager.apply(
@@ -312,7 +326,7 @@ final class ScriptWorldActionExecutor {
         int duration = action.getBlueprint().getDuration().getValue();
 
         action.getTargets(scriptActionData).forEach(target -> {
-            EliteEntity bossEntity = EntityTracker.getEliteMobEntity(target);
+            EliteEntity bossEntity = scriptActionData.eliteOf(target);
             if (bossEntity != null) {
                 for (String tag : tags) {
                     TimedScriptStateManager.apply(
@@ -411,7 +425,5 @@ final class ScriptWorldActionExecutor {
         else inventory.removeTags(List.of(tag));
     }
 
-    private record PlayerInvulnerability(boolean invulnerable, boolean scriptOwned) {
-    }
 
 }

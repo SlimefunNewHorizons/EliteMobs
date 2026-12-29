@@ -51,7 +51,17 @@ public class ItemEnchantmentMenuConfig extends MenusConfigFields {
     @Getter
     private static String enchantmentLimitMessage;
     @Getter
+    private static String incompatibleEnchantmentMessage;
+    @Getter
     private static String missingItemsMessage;
+    @Getter
+    private static String invalidSettingsLore;
+    @Getter
+    private static String purchaseNotCompletedMessage;
+    @Getter
+    private static String attemptNotCompletedMessage;
+    @Getter
+    private static String recoveryNeededMessage;
 
 
     public ItemEnchantmentMenuConfig() {
@@ -144,6 +154,8 @@ public class ItemEnchantmentMenuConfig extends MenusConfigFields {
                 fileConfiguration);
         luckyTicketInfoButton = ItemStackSerializer.deserialize("luckyTicketInfoButton", fileConfiguration, file);
         CustomModelAdder.addCustomModel(luckyTicketInfoButton, CustomModelsConfig.boxInput);
+        incompatibleEnchantmentMessage = ConfigurationEngine.setString(file, fileConfiguration,
+                "incompatibleEnchantmentMessage", "&cThat enchantment cannot be used on this item.", true);
         enchantmentLimitMessage = ConfigurationEngine.setString(
                 List.of("Sets the message that appears when a player attempts to enchant an item beyond the configured maximum enchantment level of any enchantment."),
                 file,
@@ -158,5 +170,18 @@ public class ItemEnchantmentMenuConfig extends MenusConfigFields {
                 "missingItemsMessage",
                 "&8[EliteMobs] &cYou must add an elite item and an enchanted book to enchant an item!",
                 true);
+        invalidSettingsLore = ConfigurationEngine.setString(
+                List.of("Sets the confirm button lore shown when the item or the enchantment settings cannot be priced."),
+                file, fileConfiguration, "invalidSettingsLore", "&cThis item or the enchantment settings are invalid.", true);
+        purchaseNotCompletedMessage = ConfigurationEngine.setString(
+                List.of("Sets the message that appears when the enchantment could not be paid for, so nothing was taken."),
+                file, fileConfiguration, "purchaseNotCompletedMessage", "&cThe enchantment purchase was not completed.", true);
+        attemptNotCompletedMessage = ConfigurationEngine.setString(
+                List.of("Sets the message that appears when an enchantment attempt fails with an error."),
+                file, fileConfiguration, "attemptNotCompletedMessage", "&cThe enchantment attempt could not be completed.", true);
+        recoveryNeededMessage = ConfigurationEngine.setString(
+                List.of("Sets the message that appears when an enchantment transaction could not be finished and an administrator",
+                        "has to return the items. $reference is the recovery file's reference, written to the server log."),
+                file, fileConfiguration, "recoveryNeededMessage", "&cThis enchantment transaction needs administrator recovery. Reference: $reference", true);
     }
 }

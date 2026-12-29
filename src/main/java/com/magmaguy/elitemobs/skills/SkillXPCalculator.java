@@ -10,6 +10,12 @@ package com.magmaguy.elitemobs.skills;
  * - Soft cap beyond level 100 makes progression exponentially harder
  */
 public class SkillXPCalculator {
+    private static final int MAX_REPRESENTABLE_LEVEL = levelByWalking(Long.MAX_VALUE);
+    /**
+     * {@code CUMULATIVE_XP[level]} is the total XP needed to reach {@code level}, for every representable
+     * level, built once from {@link #xpToNextLevel(int)} so level lookups need no per-call loop.
+     */
+    private static final long[] CUMULATIVE_XP = cumulativeXpTable();
 
     private SkillXPCalculator() {
         // Static utility class
@@ -69,12 +75,10 @@ public class SkillXPCalculator {
      */
     public static long totalXPForLevel(int targetLevel) {
         if (targetLevel <= 1) return 0;
-
-        long total = 0;
-        for (int level = 1; level < targetLevel; level++) {
-            total += xpToNextLevel(level);
-        }
-        return total;
+        if (targetLevel > MAX_REPRESENTABLE_LEVEL)
+            throw new IllegalArgumentException("Skill level must be at most " + MAX_REPRESENTABLE_LEVEL
+                    + " for the supported XP range.");
+        return CUMULATIVE_XP[targetLevel];
     }
 
     /**
@@ -86,16 +90,42 @@ public class SkillXPCalculator {
      */
     public static int levelFromTotalXP(long totalXP) {
         if (totalXP <= 0) return 1;
+        // The highest level whose cumulative requirement fits in totalXP; the table is strictly increasing.
+        int low = 1;
+        int high = MAX_REPRESENTABLE_LEVEL;
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            if (CUMULATIVE_XP[mid] <= totalXP) low = mid;
+            else high = mid - 1;
+        }
+        return low;
+    }
+
+    /** The original level-by-level walk, kept to bound the table at class initialization. */
+    private static int levelByWalking(long totalXP) {
+        if (totalXP <= 0) return 1;
 
         int level = 1;
         long accumulatedXP = 0;
 
-        while (accumulatedXP + xpToNextLevel(level) <= totalXP) {
-            accumulatedXP += xpToNextLevel(level);
+        long requiredXP = xpToNextLevel(level);
+        while (requiredXP <= totalXP - accumulatedXP) {
+            accumulatedXP += requiredXP;
             level++;
+            requiredXP = xpToNextLevel(level);
         }
 
         return level;
+    }
+
+    private static long[] cumulativeXpTable() {
+        long[] table = new long[MAX_REPRESENTABLE_LEVEL + 1];
+        long total = 0;
+        for (int level = 1; level < MAX_REPRESENTABLE_LEVEL; level++) {
+            total = Math.addExact(total, xpToNextLevel(level));
+            table[level + 1] = total;
+        }
+        return table;
     }
 
     /**
@@ -126,17 +156,6 @@ public class SkillXPCalculator {
 
         if (requiredXP == 0) return 0;
         return (double) progressXP / requiredXP;
-    }
-
-    public static long killsToNextLevel(int currentLevel, int mobLevel) {
-        long xpPerKill = calculateMobXP(mobLevel);
-        if (xpPerKill == 0) return Long.MAX_VALUE;
-        long xpNeeded = xpToNextLevel(currentLevel);
-        return (xpNeeded + xpPerKill - 1) / xpPerKill;
-    }
-
-    public static long calculateArmorXP(long baseXP) {
-        return baseXP / 3;
     }
 
     /**

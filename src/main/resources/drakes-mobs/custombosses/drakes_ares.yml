@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: PIGLIN_BRUTE
+name: "$bossLevel &c&lAres, Dios de la Guerra"
+level: dynamic
+healthMultiplier: 5.5
+damageMultiplier: 1.8
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- movement_speed.yml
+- attack_push.yml
+- invulnerability_knockback.yml

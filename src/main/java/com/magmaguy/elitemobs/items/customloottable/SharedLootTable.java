@@ -5,6 +5,8 @@ import com.magmaguy.elitemobs.config.CommandMessagesConfig;
 import com.magmaguy.elitemobs.config.InitializeConfig;
 import com.magmaguy.elitemobs.config.PartyConfig;
 import com.magmaguy.elitemobs.items.EliteItemLore;
+import com.magmaguy.elitemobs.items.ItemDisplayNames;
+import com.magmaguy.elitemobs.items.LootItemPolicy;
 import com.magmaguy.elitemobs.items.customenchantments.SoulbindEnchantment;
 import com.magmaguy.elitemobs.menus.LootMenu;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
@@ -58,6 +60,17 @@ public class SharedLootTable {
      * allowing the caller to fall back to the normal personal drop path.
      */
     public static boolean addPartyLoot(EliteEntity eliteEntity, Player contributor, ItemStack itemStack) {
+        return addPartyLoot(eliteEntity, contributor, itemStack, "", null);
+    }
+
+    public static boolean addPartyLoot(EliteEntity eliteEntity, Player contributor, ItemStack itemStack,
+                                       String permission, Collection<Player> originatingAudience) {
+        return addPartyRoll(eliteEntity, contributor, SharedLootItem.fixed(itemStack), permission, originatingAudience);
+    }
+
+    public static boolean addPartyRoll(EliteEntity eliteEntity, Player contributor, SharedLootItem roll,
+                                       String permission, Collection<Player> originatingAudience) {
+        ItemStack itemStack = roll.original();
         if (itemStack == null || !PartyManager.shouldUsePartyLoot(contributor, eliteEntity)) return false;
         Party party = PartyManager.getParty(contributor.getUniqueId());
         if (party == null) return false;
@@ -65,6 +78,12 @@ public class SharedLootTable {
         if (eliteEntity instanceof InstancedBossEntity instancedBossEntity)
             eligiblePlayers.removeIf(instancedBossEntity.getLockoutPlayers()::contains);
         if (eligiblePlayers.size() < 2) return false;
+        if (originatingAudience != null) {
+            Set<UUID> originalIds = originatingAudience.stream().map(Player::getUniqueId).collect(Collectors.toSet());
+            eligiblePlayers.removeIf(player -> !originalIds.contains(player.getUniqueId()));
+        }
+        eligiblePlayers.removeIf(player -> !mayReceive(itemStack, permission, player));
+        if (eligiblePlayers.isEmpty()) return false;
 
         SharedLootTable table = partyLootTables.get(party.getId());
         boolean created = table == null || table.closed;
@@ -73,7 +92,7 @@ public class SharedLootTable {
             partyLootTables.put(party.getId(), table);
         }
         List<Player> newParticipants = table.addParticipants(eligiblePlayers);
-        table.addLoot(itemStack, eligiblePlayers);
+        if (!table.addRoll(roll, permission, eligiblePlayers)) return false;
         if (!created && !newParticipants.isEmpty()) table.messagePlayersLater(newParticipants);
         return true;
     }
@@ -135,7 +154,10 @@ public class SharedLootTable {
         UUID playerId = player.getUniqueId();
         List<LootRollEntry> visibleLoot = new ArrayList<>();
         for (LootRollEntry entry : loot) {
-            if (entry.eligiblePlayers().contains(playerId)) visibleLoot.add(entry);
+            if (!entry.eligiblePlayers().contains(playerId) || !mayReceive(entry.itemStack(), entry.permission(), player)) continue;
+            ItemStack preview = entry.roll().forPlayer(player);
+            if (preview != null) visibleLoot.add(preview == entry.itemStack() ? entry
+                    : new LootRollEntry(entry.id(), preview, entry.eligiblePlayers(), entry.permission(), entry.roll()));
         }
         return visibleLoot;
     }
@@ -145,17 +167,37 @@ public class SharedLootTable {
         return loot.stream().map(LootRollEntry::itemStack).toList();
     }
 
-    public void addLoot(ItemStack itemStack) {
-        addLoot(itemStack, participants.values());
+    public boolean addLoot(ItemStack itemStack) {
+        return addLoot(itemStack, "", participants.values());
     }
 
-    private void addLoot(ItemStack itemStack, Collection<Player> eligiblePlayers) {
-        if (itemStack == null || closed) return;
-        loot.add(new LootRollEntry(
-                UUID.randomUUID(),
-                itemStack,
-                eligiblePlayers.stream().map(Player::getUniqueId).collect(Collectors.toUnmodifiableSet())));
+    public boolean addLoot(ItemStack itemStack, String permission) {
+        return addLoot(itemStack, permission, participants.values());
+    }
+
+    public boolean addRoll(SharedLootItem roll, String permission) {
+        return addRoll(roll, permission, participants.values());
+    }
+
+    public boolean addLoot(ItemStack itemStack, String permission, Collection<Player> originatingAudience) {
+        return addRoll(SharedLootItem.fixed(itemStack), permission, originatingAudience);
+    }
+
+    public boolean addRoll(SharedLootItem roll, String permission, Collection<Player> originatingAudience) {
+        ItemStack itemStack = roll.original();
+        if (itemStack == null || itemStack.getType().isAir() || itemStack.getAmount() <= 0 || closed) return false;
+        Set<UUID> eligible = originatingAudience.stream()
+                .filter(player -> participants.containsKey(player.getUniqueId()))
+                .filter(player -> mayReceive(itemStack, permission, player))
+                .map(Player::getUniqueId).collect(Collectors.toUnmodifiableSet());
+        if (eligible.isEmpty()) return false;
+        loot.add(new LootRollEntry(UUID.randomUUID(), itemStack, eligible, permission, roll));
         lastLootAddedNanos = System.nanoTime();
+        return true;
+    }
+
+    private static boolean mayReceive(ItemStack item, String permission, Player player) {
+        return (permission.isEmpty() || player.hasPermission(permission)) && LootItemPolicy.canReceive(item, player);
     }
 
     private List<Player> addParticipants(Collection<Player> players) {
@@ -203,6 +245,15 @@ public class SharedLootTable {
         }
     }
 
+    private long remainingNanos() {
+        return Math.min(lastLootAddedNanos + DURATION_SECONDS * NANOS_PER_SECOND, hardDeadlineNanos) - System.nanoTime();
+    }
+
+    /** Rounded up so the menu clock uses the same deadline as the roll, including extensions. */
+    public int remainingSeconds() {
+        return (int) Math.max(0, (remainingNanos() + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND);
+    }
+
     private void scheduleDistribution(long ticks) {
         if (closed) return;
         if (distributionTask != null) distributionTask.cancel();
@@ -211,9 +262,7 @@ public class SharedLootTable {
             public void run() {
                 distributionTask = null;
                 if (closed) return;
-                long inactivityDeadline = lastLootAddedNanos + DURATION_SECONDS * NANOS_PER_SECOND;
-                long deadline = Math.min(inactivityDeadline, hardDeadlineNanos);
-                long remainingNanos = deadline - System.nanoTime();
+                long remainingNanos = remainingNanos();
                 if (remainingNanos > 0L) {
                     long remainingTicks = Math.max(1L, (remainingNanos + 49_999_999L) / 50_000_000L);
                     scheduleDistribution(remainingTicks);
@@ -231,6 +280,8 @@ public class SharedLootTable {
         try {
             for (LootRollEntry entry : loot) {
                 List<Player> eligiblePlayers = activeParticipants(entry.eligiblePlayers());
+                eligiblePlayers.removeIf(player -> !mayReceive(entry.itemStack(), entry.permission(), player)
+                        || !mayReceive(entry.roll().forPlayer(player), entry.permission(), player));
                 List<Player> needPlayers = new ArrayList<>();
                 for (Player player : eligiblePlayers) {
                     PlayerTable playerTable = playerTables.get(player.getUniqueId());
@@ -238,7 +289,7 @@ public class SharedLootTable {
                     if (playerTable.needs(entry.id())) needPlayers.add(player);
                 }
                 // Players who do not choose Need stay in the Greed pool by default.
-                rollLoot(entry.itemStack(), needPlayers.isEmpty() ? eligiblePlayers : needPlayers);
+                rollLoot(entry, needPlayers.isEmpty() ? eligiblePlayers : needPlayers);
             }
         } finally {
             removeFromRegistry();
@@ -246,8 +297,11 @@ public class SharedLootTable {
         }
     }
 
-    private void rollLoot(ItemStack item, List<Player> players) {
+    private void rollLoot(LootRollEntry entry, List<Player> players) {
         if (players.isEmpty()) {
+            ItemStack item = entry.itemStack();
+            // Permission-restricted loot cannot fall back to an ownerless world drop.
+            if (!entry.permission().isEmpty() || LootItemPolicy.hasRecipientRestriction(item)) return;
             if (fallbackDropLocation != null && fallbackDropLocation.getWorld() != null) {
                 org.bukkit.World loadedWorld = Bukkit.getWorld(fallbackDropLocation.getWorld().getUID());
                 if (loadedWorld != null) loadedWorld.dropItemNaturally(fallbackDropLocation, item);
@@ -255,13 +309,16 @@ public class SharedLootTable {
             return;
         }
         Player winner = players.get(ThreadLocalRandom.current().nextInt(players.size()));
-        SoulbindEnchantment.addEnchantment(item, winner);
+        ItemStack item = entry.roll().forPlayer(winner).clone();
+        if (com.magmaguy.elitemobs.items.LootItemPolicy.shouldSoulbind(item))
+            SoulbindEnchantment.addEnchantment(item, winner);
         new EliteItemLore(item, false);
         Map<Integer, ItemStack> pendingItems = winner.getInventory().addItem(item);
-        pendingItems.values().forEach(leftover -> winner.getWorld().dropItemNaturally(winner.getLocation(), leftover));
-        String itemName = item.hasItemMeta() && item.getItemMeta().hasDisplayName()
-                ? item.getItemMeta().getDisplayName()
-                : item.getType().toString().replace('_', ' ');
+        pendingItems.values().forEach(leftover -> {
+            var dropped = winner.getWorld().dropItemNaturally(winner.getLocation(), leftover);
+            dropped.setOwner(winner.getUniqueId());
+        });
+        String itemName = ItemDisplayNames.of(item);
         String winnerMessage = ChatColorConverter.convert(CommandMessagesConfig.getLootWinnerMessage()
                 .replace("$player", winner.getDisplayName())
                 .replace("$item", itemName));
@@ -327,46 +384,51 @@ public class SharedLootTable {
 
         /** Backward-compatible item view for integrations which inspected the old need list. */
         public List<ItemStack> getNeedItems() {
-            return loot.stream()
+            return getLoot(player).stream()
                     .filter(entry -> needEntries.contains(entry.id()))
                     .map(LootRollEntry::itemStack)
                     .toList();
         }
 
         public void setNeed(LootRollEntry entry, boolean need) {
-            if (entry == null || !entry.eligiblePlayers().contains(player.getUniqueId())) return;
+            if (entry == null || !entry.eligiblePlayers().contains(player.getUniqueId())
+                    || !mayReceive(entry.itemStack(), entry.permission(), player)) return;
             if (need) needEntries.add(entry.id());
             else needEntries.remove(entry.id());
             activeParticipants(null).forEach(participant -> participant.sendMessage(ChatColorConverter.convert(
                     (need ? CommandMessagesConfig.getLootNeedMessage() : CommandMessagesConfig.getLootGreedMessage())
                             .replace("$player", player.getDisplayName())
-                            .replace("$item", displayName(entry.itemStack())))));
+                            .replace("$item", ItemDisplayNames.of(entry.itemStack())))));
+        }
+
+        private boolean matches(LootRollEntry entry, ItemStack itemStack) {
+            return entry.itemStack().isSimilar(itemStack) || entry.roll().original().isSimilar(itemStack);
         }
 
         public void addNeed(ItemStack itemStack) {
-            loot.stream()
-                    .filter(entry -> entry.eligiblePlayers().contains(player.getUniqueId()))
-                    .filter(entry -> entry.itemStack().isSimilar(itemStack))
+            getLoot(player).stream()
+                    .filter(entry -> matches(entry, itemStack))
                     .filter(entry -> !needs(entry.id()))
                     .findFirst()
                     .ifPresent(entry -> setNeed(entry, true));
         }
 
         public void removeNeed(ItemStack itemStack) {
-            loot.stream()
+            getLoot(player).stream()
                     .filter(entry -> needs(entry.id()))
-                    .filter(entry -> entry.itemStack().isSimilar(itemStack))
+                    .filter(entry -> matches(entry, itemStack))
                     .findFirst()
                     .ifPresent(entry -> setNeed(entry, false));
         }
-
-        private String displayName(ItemStack itemStack) {
-            return itemStack.hasItemMeta() && itemStack.getItemMeta().hasDisplayName()
-                    ? itemStack.getItemMeta().getDisplayName()
-                    : itemStack.getType().toString().replace('_', ' ');
-        }
     }
 
-    public record LootRollEntry(UUID id, ItemStack itemStack, Set<UUID> eligiblePlayers) {
+    public record LootRollEntry(UUID id, ItemStack itemStack, Set<UUID> eligiblePlayers, String permission, SharedLootItem roll) {
+        public LootRollEntry(UUID id, ItemStack itemStack, Set<UUID> eligiblePlayers, String permission) {
+            this(id, itemStack, eligiblePlayers, permission, SharedLootItem.fixed(itemStack));
+        }
+
+        public LootRollEntry(UUID id, ItemStack itemStack, Set<UUID> eligiblePlayers) {
+            this(id, itemStack, eligiblePlayers, "");
+        }
     }
 }

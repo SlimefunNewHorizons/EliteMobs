@@ -9,7 +9,10 @@ import com.magmaguy.elitemobs.config.SpecialItemSystemsConfig;
 import com.magmaguy.elitemobs.items.customenchantments.SoulbindEnchantment;
 import com.magmaguy.elitemobs.items.customitems.CustomItem;
 import com.magmaguy.elitemobs.items.customloottable.SharedLootTable;
+import com.magmaguy.elitemobs.items.customloottable.SharedLootItem;
 import com.magmaguy.elitemobs.items.itemconstructor.ItemConstructor;
+import com.magmaguy.elitemobs.items.itemconstructor.MaterialGenerator;
+import com.magmaguy.elitemobs.items.itemconstructor.NameGenerator;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.InstancedBossEntity;
@@ -50,7 +53,7 @@ public class LootTables implements Listener {
             if (eliteEntity instanceof InstancedBossEntity instancedBossEntity
                     && instancedBossEntity.getLockoutPlayers().contains(player)) continue;
 
-            if (eliteEntity.getDamagers().get(player) / eliteEntity.getMaxHealth() < 0.1) continue;
+            if (eliteEntity.getDamagers().get(player) / eliteEntity.getEncounterMaxHealth() < 0.1) continue;
 
             if (!eliteEntity.isEliteLoot()) continue;
 
@@ -82,15 +85,10 @@ public class LootTables implements Listener {
 
             // Skill-based gear restriction now handles equipping, not drops
             if (PartyManager.shouldUsePartyLoot(player, eliteEntity)) {
-                int partyRewardLevel = eliteEntity instanceof CustomBossEntity
-                        ? (int) MobTierCalculator.findMobTier(eliteEntity)
-                        : effectiveLootLevel;
-                int partyItemTier = (int) setItemTier(partyRewardLevel);
-                ItemStack partyItem = rollUndeliveredLoot(partyItemTier, eliteEntity);
-                if (partyItem != null && !SharedLootTable.addPartyLoot(eliteEntity, player, partyItem))
-                    deliverGeneratedItem(player, eliteEntity.getLocation(), partyItem);
-            } else if (eliteEntity instanceof CustomBossEntity) generateLoot(eliteEntity, player);
-            else generateLoot(eliteEntity, player, effectiveLootLevel);
+                SharedLootItem roll = rollUndeliveredLoot(effectiveLootLevel, eliteEntity);
+                if (roll != null && roll.original() != null && !SharedLootTable.addPartyRoll(eliteEntity, player, roll, "", null))
+                    deliverGeneratedItem(player, eliteEntity, roll.original());
+            } else generateLoot(eliteEntity, player, effectiveLootLevel);
 
             if (SpecialItemSystemsConfig.isDropSpecialLoot()) {
                 boolean shouldDropSpecialLoot = false;
@@ -105,7 +103,7 @@ public class LootTables implements Listener {
                     if (PartyManager.shouldUsePartyLoot(player, eliteEntity)) {
                         ItemStack specialItem = generateSpecialLootItem(null, 0, eliteEntity);
                         if (specialItem != null && !SharedLootTable.addPartyLoot(eliteEntity, player, specialItem))
-                            deliverGeneratedItem(player, eliteEntity.getLocation(), specialItem);
+                            deliverGeneratedItem(player, eliteEntity, specialItem);
                     } else generateSpecialLoot(player, 0, eliteEntity);
                 }
             }
@@ -113,11 +111,13 @@ public class LootTables implements Listener {
             if (ItemSettingsConfig.isUseEliteItemScrolls() &&
                     ThreadLocalRandom.current().nextDouble() < ItemSettingsConfig.getEliteItemScrollChance()) {
                 ItemStack scrollItem = EliteScroll.generateScroll((int) itemLevel, player);
-                if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) {
+                if (deliverDirectly(eliteEntity)) {
                     HashMap<Integer, ItemStack> leftOvers = player.getInventory().addItem(scrollItem);
                     leftOvers.values().forEach(leftOver -> player.getWorld().dropItem(player.getLocation(), leftOver));
-                } else
-                    player.getWorld().dropItem(player.getLocation(), scrollItem);
+                } else {
+                    Location dropLocation = supplementalDropLocation(eliteEntity, player);
+                    dropLocation.getWorld().dropItem(dropLocation, scrollItem);
+                }
             }
         }
     }
@@ -130,10 +130,6 @@ public class LootTables implements Listener {
         fixedItemsExist = CustomItem.getFixedItems() != null && !CustomItem.getFixedItems().isEmpty();
         limitedItemsExist = CustomItem.getLimitedItems() != null && !CustomItem.getLimitedItems().isEmpty();
         scalableItemsExist = CustomItem.getScalableItems() != null && !CustomItem.getScalableItems().isEmpty();
-    }
-
-    private static ItemStack generateLoot(EliteEntity eliteEntity, Player player) {
-        return generateLoot(eliteEntity, player, (int) MobTierCalculator.findMobTier(eliteEntity));
     }
 
     private static ItemStack generateLoot(EliteEntity eliteEntity, Player player, int rewardLevel) {
@@ -161,22 +157,20 @@ public class LootTables implements Listener {
 
         if (ThreadLocalRandom.current().nextDouble() > baseChance + dropChanceBonus) return null;
 
+        var limited = ScalableItemConstructor.eligibleLimitedItems(itemTier, player);
         HashMap<String, Double> weightedProbability = new HashMap<>();
         if (proceduralItemsOn) weightedProbability.put("procedural", ItemSettingsConfig.getProceduralItemWeight());
         if (customItemsOn) {
             if (weighedItemsExist) weightedProbability.put("weighed", ItemSettingsConfig.getWeighedItemWeight());
             if (fixedItemsExist) if (CustomItem.getFixedItems().containsKey(itemTier))
                 weightedProbability.put("fixed", ItemSettingsConfig.getFixedItemWeight());
-            if (limitedItemsExist) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
+            if (!limited.isEmpty()) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
             if (scalableItemsExist) weightedProbability.put("scalable", ItemSettingsConfig.getScalableItemWeight());
         }
 
         String selectedLootSystem = pickWeighedProbability(weightedProbability);
 
-        if (selectedLootSystem == null) {
-            Logger.info("Your EliteMobs loot configuration resulted in no loot getting dropped. This is not a bug. " + "If you want! players to be able to progress at all in the EliteMobs plugin, review your configuration settings.");
-            return null;
-        }
+        if (selectedLootSystem == null) return null;
 
         switch (selectedLootSystem) {
             case "procedural":
@@ -186,7 +180,7 @@ public class LootTables implements Listener {
             case "fixed":
                 return dropFixedItem(eliteEntity, itemTier, player);
             case "limited":
-                return dropLimitedItem(eliteEntity, itemTier, player);
+                return dropLimitedItem(eliteEntity, itemTier, player, limited);
             case "scalable":
                 return dropScalableItem(eliteEntity, itemTier, player);
         }
@@ -196,31 +190,46 @@ public class LootTables implements Listener {
     }
 
     /** Rolls a normal Elite equipment drop without assigning ownership or delivering it. */
-    private static ItemStack rollUndeliveredLoot(int itemTier, EliteEntity eliteEntity) {
+    private static SharedLootItem rollUndeliveredLoot(int rewardLevel, EliteEntity eliteEntity) {
+        int itemTier = (int) setItemTier(rewardLevel);
         double baseChance = ItemSettingsConfig.getFlatDropRate();
         if (eliteEntity instanceof RegionalBossEntity)
             baseChance = ItemSettingsConfig.getRegionalBossNonUniqueDropRate();
         double dropChanceBonus = ItemSettingsConfig.getLevelIncreaseDropRate() * itemTier;
         if (ThreadLocalRandom.current().nextDouble() > baseChance + dropChanceBonus) return null;
 
+        var limited = ScalableItemConstructor.eligibleLimitedItems(itemTier, null);
         HashMap<String, Double> weightedProbability = new HashMap<>();
         if (proceduralItemsOn) weightedProbability.put("procedural", ItemSettingsConfig.getProceduralItemWeight());
         if (customItemsOn) {
             if (weighedItemsExist) weightedProbability.put("weighed", ItemSettingsConfig.getWeighedItemWeight());
             if (fixedItemsExist && CustomItem.getFixedItems().containsKey(itemTier))
                 weightedProbability.put("fixed", ItemSettingsConfig.getFixedItemWeight());
-            if (limitedItemsExist) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
+            if (!limited.isEmpty()) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
             if (scalableItemsExist) weightedProbability.put("scalable", ItemSettingsConfig.getScalableItemWeight());
         }
 
         String selectedLootSystem = pickWeighedProbability(weightedProbability);
         if (selectedLootSystem == null) return null;
         return switch (selectedLootSystem) {
-            case "procedural" -> generateProcedurallyGeneratedItem(itemTier, null, eliteEntity);
-            case "weighed" -> generateWeighedFixedItemStack(null);
-            case "fixed" -> generateFixedItem(itemTier, null, eliteEntity);
-            case "limited" -> generateLimitedItem(itemTier, null, eliteEntity);
-            case "scalable" -> generateScalableItem(itemTier, null, eliteEntity);
+            case "procedural" -> {
+                var type = MaterialGenerator.generateItemType(itemTier);
+                if (type == null) yield null;
+                String name = NameGenerator.generateName(type);
+                yield SharedLootItem.roll(eliteEntity, rewardLevel, itemTier, tier -> {
+                    var target = tier == itemTier ? type : MaterialGenerator.forRecipient(type, tier);
+                    if (target == null) return null;
+                    return ItemConstructor.constructProceduralItem(target, tier, eliteEntity, null, false,
+                            type.equals(target) ? name : NameGenerator.generateName(target));
+                });
+            }
+            case "weighed" -> SharedLootItem.fixed(generateWeighedFixedItemStack(null));
+            case "fixed" -> SharedLootItem.fixed(generateFixedItem(itemTier, null, eliteEntity));
+            case "limited", "scalable" -> {
+                var candidates = selectedLootSystem.equals("limited") ? limited : CustomItem.getScalableItems();
+                CustomItem item = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+                yield ScalableItemConstructor.rollSharedItem(rewardLevel, itemTier, item, eliteEntity);
+            }
             default -> null;
         };
     }
@@ -243,18 +252,20 @@ public class LootTables implements Listener {
 
         if (ThreadLocalRandom.current().nextDouble() > baseChance + dropChanceBonus) return null;
 
+        var limited = ScalableItemConstructor.eligibleLimitedItems(itemLevel, player);
         HashMap<String, Double> weightedProbability = new HashMap<>();
         if (proceduralItemsOn) weightedProbability.put("procedural", ItemSettingsConfig.getProceduralItemWeight());
         if (customItemsOn) {
             if (weighedItemsExist) weightedProbability.put("weighed", ItemSettingsConfig.getWeighedItemWeight());
             if (fixedItemsExist) if (CustomItem.getFixedItems().containsKey(itemLevel))
                 weightedProbability.put("fixed", ItemSettingsConfig.getFixedItemWeight());
-            if (limitedItemsExist) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
+            if (!limited.isEmpty()) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
             if (scalableItemsExist) weightedProbability.put("scalable", ItemSettingsConfig.getScalableItemWeight());
         }
 
         String selectedLootSystem = pickWeighedProbability(weightedProbability);
 
+        if (selectedLootSystem == null) return null;
         switch (selectedLootSystem) {
             case "procedural":
                 return dropProcedurallyGeneratedItem(itemLevel, location, player);
@@ -263,7 +274,7 @@ public class LootTables implements Listener {
             case "fixed":
                 return dropFixedItem(location, itemLevel, player);
             case "limited":
-                return dropLimitedItem(location, itemLevel, player);
+                return dropLimitedItem(location, itemLevel, player, limited);
             case "scalable":
                 return dropScalableItem(location, itemLevel, player);
         }
@@ -274,18 +285,20 @@ public class LootTables implements Listener {
 
     public static ItemStack generateItemStack(int itemTier, Player player, EliteEntity eliteEntity) {
 
+        var limited = ScalableItemConstructor.eligibleLimitedItems(itemTier, player);
         HashMap<String, Double> weightedProbability = new HashMap<>();
         if (proceduralItemsOn) weightedProbability.put("procedural", ItemSettingsConfig.getProceduralItemWeight());
         if (customItemsOn) {
             if (weighedItemsExist) weightedProbability.put("weighed", ItemSettingsConfig.getWeighedItemWeight());
             if (fixedItemsExist) if (CustomItem.getFixedItems().containsKey(itemTier))
                 weightedProbability.put("fixed", ItemSettingsConfig.getFixedItemWeight());
-            if (limitedItemsExist) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
+            if (!limited.isEmpty()) weightedProbability.put("limited", ItemSettingsConfig.getLimitedItemWeight());
             if (scalableItemsExist) weightedProbability.put("scalable", ItemSettingsConfig.getScalableItemWeight());
         }
 
         String selectedLootSystem = pickWeighedProbability(weightedProbability);
 
+        if (selectedLootSystem == null) return null;
         switch (selectedLootSystem) {
             case "procedural":
                 return generateProcedurallyGeneratedItem(itemTier, player, eliteEntity);
@@ -294,7 +307,7 @@ public class LootTables implements Listener {
             case "fixed":
                 return generateFixedItem(itemTier, player, eliteEntity);
             case "limited":
-                return generateLimitedItem(itemTier, player, eliteEntity);
+                return generateLimitedItem(itemTier, player, eliteEntity, limited);
             case "scalable":
                 return generateScalableItem(itemTier, player, eliteEntity);
         }
@@ -329,7 +342,7 @@ public class LootTables implements Listener {
 
     public static ItemStack dropWeighedFixedItem(EliteEntity eliteEntity, Player player) {
         ItemStack itemStack = generateWeighedFixedItemStack(player);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
+        if (deliverDirectly(eliteEntity)) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(eliteEntity.getLocation(), itemStack, player);
         return itemStack;
     }
@@ -342,33 +355,49 @@ public class LootTables implements Listener {
         return itemStack;
     }
 
+    private static HashMap<ItemStack, Double> eligibleWeightedItems(Player player) {
+        HashMap<ItemStack, Double> eligible = new HashMap<>();
+        for (var entry : CustomItem.getWeighedFixedItems().entrySet()) {
+            String id = ItemTagger.getCustomItemId(entry.getKey());
+            CustomItem definition = id == null ? null : CustomItem.getCustomItem(id);
+            if (definition == null || definition.getItemType() == CustomItem.ItemType.UNIQUE
+                    || !definition.getCustomItemsConfigFields().isEnabled()) continue;
+            if (player != null && !LootItemPolicy.canReceive(definition, player)) continue;
+            eligible.put(entry.getKey(), entry.getValue());
+        }
+        return eligible;
+    }
+
     private static ItemStack generateWeighedFixedItemStack(Player player) {
-        double totalWeight = 0;
+        ItemStack selected = WeightedProbability.pick(eligibleWeightedItems(player));
+        if (selected == null) return null;
+        ItemStack result = selected.clone();
+        if (LootItemPolicy.shouldSoulbind(result)) SoulbindEnchantment.addEnchantment(result, player);
+        return result;
+    }
 
-        for (ItemStack itemStack : CustomItem.getWeighedFixedItems().keySet()) {
-            Double shouldntBeNull = CustomItem.getWeighedFixedItems().get(itemStack);
-            if (shouldntBeNull != null) totalWeight += CustomItem.getWeighedFixedItems().get(itemStack);
-            else Logger.warn("Item " + itemStack.getItemMeta().getDisplayName() + " reported a null weight!");
-        }
+    /** Cheap command admission, without constructing or delivering any item. */
+    public static boolean hasAvailableLoot(int tier, Player player) {
+        if (proceduralItemsOn && positiveWeight(ItemSettingsConfig.getProceduralItemWeight())) return true;
+        if (!customItemsOn) return false;
+        if (weighedItemsExist && positiveWeight(ItemSettingsConfig.getWeighedItemWeight())
+                && !eligibleWeightedItems(player).isEmpty()) return true;
+        if (fixedItemsExist && positiveWeight(ItemSettingsConfig.getFixedItemWeight())
+                && CustomItem.getFixedItems().getOrDefault(tier, new java.util.ArrayList<>()).stream()
+                .anyMatch(item -> LootItemPolicy.canReceive(item, player))) return true;
+        if (limitedItemsExist && positiveWeight(ItemSettingsConfig.getLimitedItemWeight())
+                && !ScalableItemConstructor.eligibleLimitedItems(tier, player).isEmpty()) return true;
+        return scalableItemsExist && positiveWeight(ItemSettingsConfig.getScalableItemWeight())
+                && CustomItem.getScalableItems().stream().anyMatch(item -> LootItemPolicy.canReceive(item, player));
+    }
 
-        ItemStack generatedItemStack = null;
-        double random = Math.random() * totalWeight;
-
-        for (ItemStack itemStack : CustomItem.getWeighedFixedItems().keySet()) {
-            random -= CustomItem.getWeighedFixedItems().get(itemStack);
-            if (random <= 0) {
-                generatedItemStack = itemStack.clone();
-                break;
-            }
-        }
-
-        SoulbindEnchantment.addEnchantment(generatedItemStack, player);
-        return generatedItemStack;
+    private static boolean positiveWeight(double weight) {
+        return Double.isFinite(weight) && weight > 0;
     }
 
     private static ItemStack dropProcedurallyGeneratedItem(int itemLevel, EliteEntity eliteEntity, Player player) {
         ItemStack itemStack = generateProcedurallyGeneratedItem(itemLevel, player, eliteEntity);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
+        if (deliverDirectly(eliteEntity)) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(eliteEntity.getLocation(), itemStack, player);
         return itemStack;
     }
@@ -386,7 +415,7 @@ public class LootTables implements Listener {
 
     private static ItemStack dropScalableItem(EliteEntity eliteEntity, int itemLevel, Player player) {
         ItemStack itemStack = generateScalableItem(itemLevel, player, eliteEntity);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
+        if (deliverDirectly(eliteEntity)) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(eliteEntity.getLocation(), itemStack, player);
         return itemStack;
     }
@@ -402,27 +431,27 @@ public class LootTables implements Listener {
         return ScalableItemConstructor.randomizeScalableItem(itemTier, player, eliteEntity);
     }
 
-    private static ItemStack dropLimitedItem(EliteEntity eliteEntity, int itemLevel, Player player) {
-        ItemStack itemStack = generateLimitedItem(itemLevel, player, eliteEntity);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
+    private static ItemStack dropLimitedItem(EliteEntity eliteEntity, int itemLevel, Player player, java.util.List<CustomItem> limited) {
+        ItemStack itemStack = generateLimitedItem(itemLevel, player, eliteEntity, limited);
+        if (deliverDirectly(eliteEntity)) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(eliteEntity.getLocation(), itemStack, player);
         return itemStack;
     }
 
-    private static ItemStack dropLimitedItem(Location location, int itemTier, Player player) {
-        ItemStack itemStack = generateLimitedItem(itemTier, player, null);
+    private static ItemStack dropLimitedItem(Location location, int itemTier, Player player, java.util.List<CustomItem> limited) {
+        ItemStack itemStack = generateLimitedItem(itemTier, player, null, limited);
         if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(location, itemStack, player);
         return itemStack;
     }
 
-    private static ItemStack generateLimitedItem(int itemTier, Player player, EliteEntity eliteEntity) {
-        return ScalableItemConstructor.randomizeLimitedItem(itemTier, player, eliteEntity);
+    private static ItemStack generateLimitedItem(int itemTier, Player player, EliteEntity eliteEntity, java.util.List<CustomItem> limited) {
+        return ScalableItemConstructor.randomizeLimitedItem(itemTier, player, eliteEntity, limited);
     }
 
     private static ItemStack dropFixedItem(EliteEntity eliteEntity, int itemTier, Player player) {
         ItemStack itemStack = generateFixedItem(itemTier, player, eliteEntity);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) addToInventoryOrDrop(player, itemStack);
+        if (deliverDirectly(eliteEntity)) addToInventoryOrDrop(player, itemStack);
         else processPhysicalItem(eliteEntity.getLocation(), itemStack, player);
         return itemStack;
     }
@@ -439,11 +468,13 @@ public class LootTables implements Listener {
     }
 
     private static void addToInventoryOrDrop(Player player, ItemStack itemStack) {
+        if (!LootItemPolicy.canReceive(itemStack, player)) return;
         HashMap<Integer, ItemStack> leftOvers = player.getInventory().addItem(itemStack);
         leftOvers.values().forEach(leftOver -> player.getWorld().dropItem(player.getLocation(), leftOver));
     }
 
     private static void processPhysicalItem(Location location, ItemStack itemStack, Player player) {
+        if (!LootItemPolicy.canReceive(itemStack, player)) return;
         Item item = location.getWorld().dropItem(location, itemStack);
         if (item.getItemStack().hasItemMeta() && item.getItemStack().getItemMeta().hasDisplayName()) {
             item.setCustomName(item.getItemStack().getItemMeta().getDisplayName());
@@ -456,11 +487,13 @@ public class LootTables implements Listener {
     public static void generateSpecialLoot(Player player, int level, EliteEntity eliteEntity) {
         ItemStack specialItem = generateSpecialLootItem(player, level, eliteEntity);
         if (specialItem == null) return;
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) {
+        if (deliverDirectly(eliteEntity)) {
             HashMap<Integer, ItemStack> leftOvers = player.getInventory().addItem(specialItem);
             leftOvers.values().forEach(leftOver -> player.getWorld().dropItem(player.getLocation(), leftOver));
-        } else
-            player.getWorld().dropItem(player.getLocation(), specialItem);
+        } else {
+            Location dropLocation = supplementalDropLocation(eliteEntity, player);
+            dropLocation.getWorld().dropItem(dropLocation, specialItem);
+        }
     }
 
     private static ItemStack generateSpecialLootItem(Player player, int level, EliteEntity eliteEntity) {
@@ -469,9 +502,31 @@ public class LootTables implements Listener {
         return customItem.generateItemStack(level, player, eliteEntity);
     }
 
-    private static void deliverGeneratedItem(Player player, Location location, ItemStack itemStack) {
-        SoulbindEnchantment.addEnchantment(itemStack, player);
-        if (ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()) {
+    public static void deliverGeneratedItem(Player player, Location location, ItemStack itemStack) {
+        deliverGeneratedItem(player, location, itemStack, ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory());
+    }
+
+    static void deliverGeneratedItem(Player player, EliteEntity source, ItemStack itemStack) {
+        deliverGeneratedItem(player, source.getLocation(), itemStack, deliverDirectly(source));
+    }
+
+    private static boolean deliverDirectly(EliteEntity source) {
+        return ItemSettingsConfig.isPutLootDirectlyIntoPlayerInventory()
+                && !isExternalInstance(source);
+    }
+
+    private static Location supplementalDropLocation(EliteEntity source, Player player) {
+        return isExternalInstance(source) ? source.getLocation() : player.getLocation();
+    }
+
+    private static boolean isExternalInstance(EliteEntity source) {
+        return source instanceof InstancedBossEntity instance && instance.getDungeonInstance() == null;
+    }
+
+    private static void deliverGeneratedItem(Player player, Location location, ItemStack itemStack, boolean direct) {
+        if (!LootItemPolicy.canReceive(itemStack, player)) return;
+        if (LootItemPolicy.shouldSoulbind(itemStack)) SoulbindEnchantment.addEnchantment(itemStack, player);
+        if (direct) {
             HashMap<Integer, ItemStack> leftOvers = player.getInventory().addItem(itemStack);
             leftOvers.values().forEach(leftOver -> player.getWorld().dropItem(player.getLocation(), leftOver));
         } else processPhysicalItem(location, itemStack, player);

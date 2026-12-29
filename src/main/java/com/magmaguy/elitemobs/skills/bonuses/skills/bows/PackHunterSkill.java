@@ -4,8 +4,6 @@ import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
-import lombok.Getter;
-import lombok.Setter;
 import org.bukkit.entity.Player;
 
 import java.util.List;
@@ -34,20 +32,10 @@ public class PackHunterSkill extends SkillBonus implements ConditionalSkill {
               SkillBonusType.CONDITIONAL, 1, SKILL_ID);
     }
 
-    /**
-     * Test override: when true, conditionMet() always returns true regardless of nearby players.
-     * Used by SkillSystemTest to test PackHunter without requiring multiple online players.
-     */
-    @Getter @Setter
-    private static boolean testOverrideNearbyPlayers = false;
-
     @Override
     public boolean conditionMet(Player player, Object context) {
-        if (testOverrideNearbyPlayers) return true;
-        long nearbyPlayers = player.getNearbyEntities(ALLY_RANGE, ALLY_RANGE, ALLY_RANGE).stream()
-                .filter(e -> e instanceof Player && !e.equals(player))
-                .count();
-        return nearbyPlayers >= 1;
+        return player.getNearbyEntities(ALLY_RANGE, ALLY_RANGE, ALLY_RANGE).stream()
+                .anyMatch(e -> e instanceof Player && !e.equals(player));
     }
 
     @Override
@@ -56,14 +44,6 @@ public class PackHunterSkill extends SkillBonus implements ConditionalSkill {
         // (E = 0.267 * 0.75 = 0.20). This is the value the damage path applies once the
         // "at least one ally nearby" condition is met.
         return scaled(BASE_BONUS_PER_ALLY, 0.004, skillLevel); // 20% base + 0.4% per level -> 1.40x at level 50
-    }
-
-    public double calculateBonus(Player player, int skillLevel) {
-        long nearbyPlayers = player.getNearbyEntities(ALLY_RANGE, ALLY_RANGE, ALLY_RANGE).stream()
-                .filter(e -> e instanceof Player && !e.equals(player))
-                .count();
-        // Bonus per nearby ally, capped at 3 allies
-        return getConditionalBonus(skillLevel) * Math.min(nearbyPlayers, 3);
     }
 
     @Override
@@ -88,7 +68,7 @@ public class PackHunterSkill extends SkillBonus implements ConditionalSkill {
     }
 
     @Override
-    public double getBonusValue(int skillLevel) { return getConditionalBonus(skillLevel) * 3; }
+    public double getBonusValue(int skillLevel) { return getConditionalBonus(skillLevel); }
     @Override
     public String getFormattedBonus(int skillLevel) {
         return applyFormattedBonusTemplate(Map.of(

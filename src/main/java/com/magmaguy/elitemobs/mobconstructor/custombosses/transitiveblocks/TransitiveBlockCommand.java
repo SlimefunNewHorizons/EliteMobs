@@ -45,6 +45,7 @@ public class TransitiveBlockCommand {
                             String message = "Could not find valid custom boss config fields for phase boss! This is probably a configuration issue. Check why your phase boss isn't valid on console logs on /em reload and make sure to test the phases in-game!";
                             Logger.warn(message);
                             player.sendMessage(message);
+                            continue;
                         }
                         if (bossPhase.customBossesConfigFields.equals(customBossesConfigFields)) {
                             this.regionalBossEntity = iteratedRegionalBossEntity;
@@ -71,10 +72,10 @@ public class TransitiveBlockCommand {
         if (edit)
             switch (transitiveBlockType) {
                 case ON_SPAWN:
-                    transitiveBlockList = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnSpawnBlockStates(), customBossesConfigFields.getFilename());
+                    loadSelection(customBossesConfigFields.getOnSpawnBlockStates());
                     break;
                 case ON_REMOVE:
-                    transitiveBlockList = TransitiveBlock.serializeTransitiveBlocks(customBossesConfigFields.getOnRemoveBlockStates(), customBossesConfigFields.getFilename());
+                    loadSelection(customBossesConfigFields.getOnRemoveBlockStates());
             }
 
         activePlayers.put(player.getUniqueId(), this);
@@ -85,7 +86,17 @@ public class TransitiveBlockCommand {
     private final Player player;
     private final CustomBossesConfigFields customBossesConfigFields;
     private final TransitiveBlockType transitiveBlockType;
-    private List<TransitiveBlock> transitiveBlockList = new ArrayList<>();
+    private final java.util.Map<RelativePosition, TransitiveBlock> selection = new java.util.LinkedHashMap<>();
+    private record RelativePosition(double x, double y, double z) {
+        private static RelativePosition of(Vector vector) {
+            return new RelativePosition(vector.getX(), vector.getY(), vector.getZ());
+        }
+    }
+
+    private void loadSelection(List<String> raw) {
+        for (TransitiveBlock block : TransitiveBlock.serializeTransitiveBlocks(raw, customBossesConfigFields.getFilename()))
+            selection.put(RelativePosition.of(block.getRelativeLocation()), block);
+    }
     private RegionalBossEntity regionalBossEntity;
     @Getter
     @Setter
@@ -141,16 +152,17 @@ public class TransitiveBlockCommand {
     }
 
     public void setCorner(boolean leftClick, Location location) {
+        if (!matchesAnchorWorld(location)) return;
         if (leftClick) {
-            corner1 = location;
+            corner1 = location.clone();
             player.sendMessage(CommandMessagesConfig.getTransitiveBlockCorner1Message());
         } else {
-            corner2 = location;
+            corner2 = location.clone();
             player.sendMessage(CommandMessagesConfig.getTransitiveBlockCorner2Message());
         }
 
         if (corner1 != null && corner2 != null && corner1.getWorld() == corner2.getWorld()) {
-            int blockCount = (int) ((Math.abs(corner1.getX() - corner2.getX()) + 1) * (Math.abs(corner1.getY() - corner2.getY()) + 1) * (Math.abs(corner1.getZ() - corner2.getZ()) + 1));
+            long blockCount = selectionVolume();
             if (blockCount > DefaultConfig.getDefaultTransitiveBlockLimiter())
                 player.sendMessage(CommandMessagesConfig.getTransitiveBlockSelectionCountMessage()
                         .replace("$count", String.valueOf(blockCount))
@@ -165,62 +177,89 @@ public class TransitiveBlockCommand {
                 location.getZ() - regionalBossEntity.getSpawnLocation().getZ());
     }
 
+    private boolean matchesAnchorWorld(Location location) {
+        Location anchor = regionalBossEntity.getSpawnLocation();
+        if (location != null && anchor != null && anchor.getWorld() != null
+                && anchor.getWorld().equals(location.getWorld())) return true;
+        player.sendMessage(CommandMessagesConfig.getTransitiveBlockWorldMismatchMessage());
+        return false;
+    }
+
+    private long selectionVolume() {
+        long x = Math.abs((long) corner1.getBlockX() - corner2.getBlockX()) + 1;
+        long y = Math.abs((long) corner1.getBlockY() - corner2.getBlockY()) + 1;
+        long z = Math.abs((long) corner1.getBlockZ() - corner2.getBlockZ()) + 1;
+        try {
+            return Math.multiplyExact(Math.multiplyExact(x, y), z);
+        } catch (ArithmeticException overflow) {
+            return Long.MAX_VALUE;
+        }
+    }
+
     public void registerBlock(Block block) {
-        if (doubleEntryCheck(block, false)) return;
-        transitiveBlockList.add(new TransitiveBlock(block.getBlockData(), getRelativeCoordinate(block.getLocation())));
-        player.sendMessage(CommandMessagesConfig.getTransitiveBlockRegisteredMessage().replace("$type", block.getType().toString()));
+        register(block, block.getBlockData());
     }
 
     public void registerAir(Block block) {
-        if (doubleEntryCheck(block, true)) return;
-        transitiveBlockList.add(new TransitiveBlock(Material.AIR.createBlockData(), getRelativeCoordinate(block.getLocation())));
-        player.sendMessage(CommandMessagesConfig.getTransitiveBlockRegisteredAirMessage());
+        register(block, Material.AIR.createBlockData());
     }
 
-    private boolean doubleEntryCheck(Block block, boolean isAir) {
-        TransitiveBlock transitiveBlock = null;
-        for (TransitiveBlock element : transitiveBlockList)
-            if (element.getRelativeLocation().equals(getRelativeCoordinate(block.getLocation())))
-                if (element.isAir() && !isAir || !element.isAir() && isAir) {
-                    transitiveBlock = element;
-                    break;
-                }
-        if (transitiveBlock == null) return false;
-        transitiveBlockList.remove(transitiveBlock);
-        player.sendMessage(CommandMessagesConfig.getTransitiveBlockUnregisteredMessage());
-        return true;
+    private void register(Block block, org.bukkit.block.data.BlockData data) {
+        Location location = block.getLocation();
+        if (!matchesAnchorWorld(location)) return;
+        Vector relative = getRelativeCoordinate(location);
+        RelativePosition key = RelativePosition.of(relative);
+        TransitiveBlock previous = selection.get(key);
+        if (previous != null && previous.isAir() != data.getMaterial().isAir()) {
+            selection.remove(key);
+            player.sendMessage(CommandMessagesConfig.getTransitiveBlockUnregisteredMessage());
+            return;
+        }
+        selection.put(key, new TransitiveBlock(data, relative));
+        player.sendMessage(data.getMaterial().isAir() ? CommandMessagesConfig.getTransitiveBlockRegisteredAirMessage()
+                : CommandMessagesConfig.getTransitiveBlockRegisteredMessage().replace("$type", data.getMaterial().toString()));
     }
 
     public void commitLocations() {
-        activePlayers.remove(player.getUniqueId());
+        if (activePlayers.get(player.getUniqueId()) != this) return;
+        if (regionalSelection) {
+            if (corner1 == null || corner2 == null) {
+                player.sendMessage(CommandMessagesConfig.getTransitiveBlockMissingCornersMessage());
+                return;
+            }
+            if (!matchesAnchorWorld(corner1) || !matchesAnchorWorld(corner2)
+                    || !matchesAnchorWorld(player.getLocation())) return;
+        }
         player.sendMessage(CommandMessagesConfig.getTransitiveBlockNowSavingMessage().replace("$type", transitiveBlockType.toString()));
         List<String> deserializedData = new ArrayList<>();
+        var capturedBlocks = new java.util.LinkedHashMap<>(selection);
 
         if (regionalSelection) {
-            int blockCount = (int) ((Math.abs(corner1.getX() - corner2.getX()) + 1) * (Math.abs(corner1.getY() - corner2.getY()) + 1) * (Math.abs(corner1.getZ() - corner2.getZ()) + 1));
+            long blockCount = selectionVolume();
             if (blockCount > DefaultConfig.getDefaultTransitiveBlockLimiter()) {
                 player.sendMessage(CommandMessagesConfig.getTransitiveBlockTooManyMessage().replace("$limit", String.valueOf(DefaultConfig.getDefaultTransitiveBlockLimiter())));
             }
             int lowestX, highestX, lowestY, highestY, lowestZ, highestZ;
-            lowestX = (int) Math.min(corner1.getX(), corner2.getX());
-            highestX = (int) Math.max(corner1.getX(), corner2.getX());
-            lowestY = (int) Math.min(corner1.getY(), corner2.getY());
-            highestY = (int) Math.max(corner1.getY(), corner2.getY());
-            lowestZ = (int) Math.min(corner1.getZ(), corner2.getZ());
-            highestZ = (int) Math.max(corner1.getZ(), corner2.getZ());
+            lowestX = Math.min(corner1.getBlockX(), corner2.getBlockX());
+            highestX = Math.max(corner1.getBlockX(), corner2.getBlockX());
+            lowestY = Math.min(corner1.getBlockY(), corner2.getBlockY());
+            highestY = Math.max(corner1.getBlockY(), corner2.getBlockY());
+            lowestZ = Math.min(corner1.getBlockZ(), corner2.getBlockZ());
+            highestZ = Math.max(corner1.getBlockZ(), corner2.getBlockZ());
 
             for (int x = lowestX; x < highestX + 1; x++)
                 for (int y = lowestY; y < highestY + 1; y++)
                     for (int z = lowestZ; z < highestZ + 1; z++) {
-                        Location blockLocation = new Location(player.getWorld(), x, y, z);
-                        transitiveBlockList.add(new TransitiveBlock(blockLocation.getBlock().getBlockData(), getRelativeCoordinate(blockLocation)));
+                        Location blockLocation = new Location(corner1.getWorld(), x, y, z);
+                        Vector relative = getRelativeCoordinate(blockLocation);
+                        capturedBlocks.put(RelativePosition.of(relative), new TransitiveBlock(blockLocation.getBlock().getBlockData(), relative));
                     }
 
-            player.sendMessage(CommandMessagesConfig.getTransitiveBlockRegisteredCornerMessage().replace("$count", String.valueOf(transitiveBlockList.size())));
+            player.sendMessage(CommandMessagesConfig.getTransitiveBlockRegisteredCornerMessage().replace("$count", String.valueOf(capturedBlocks.size())));
 
         }
 
-        for (TransitiveBlock transitiveBlock : transitiveBlockList) {
+        for (TransitiveBlock transitiveBlock : capturedBlocks.values()) {
             String deserializedString = transitiveBlock.getRelativeLocation().getX() + ","
                     + transitiveBlock.getRelativeLocation().getY() + ","
                     + transitiveBlock.getRelativeLocation().getZ() + "/"
@@ -228,22 +267,30 @@ public class TransitiveBlockCommand {
             deserializedData.add(deserializedString);
         }
 
-        switch (transitiveBlockType) {
-            case ON_SPAWN:
-                customBossesConfigFields.setOnSpawnBlockStates(deserializedData);
-                if (regionalBossEntity.getCustomBossesConfigFields().getFilename().equals(customBossesConfigFields.getFilename()))
-                    regionalBossEntity.setOnSpawnTransitiveBlocks(TransitiveBlock.serializeTransitiveBlocks(deserializedData, customBossesConfigFields.getFilename()));
-                player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsRegisteredMessage());
-                break;
-            case ON_REMOVE:
-                customBossesConfigFields.setOnRemoveBlockStates(deserializedData);
-                if (regionalBossEntity.getCustomBossesConfigFields().getFilename().equals(customBossesConfigFields.getFilename()))
-                    regionalBossEntity.setOnRemoveTransitiveBlocks(TransitiveBlock.serializeTransitiveBlocks(deserializedData, customBossesConfigFields.getFilename()));
-                player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsRegisteredMessage());
-                break;
-            default:
-                player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsFailedMessage());
+        try {
+            switch (transitiveBlockType) {
+                case ON_SPAWN:
+                    customBossesConfigFields.setOnSpawnBlockStates(deserializedData);
+                    if (regionalBossEntity.getCustomBossesConfigFields().getFilename().equals(customBossesConfigFields.getFilename()))
+                        regionalBossEntity.setOnSpawnTransitiveBlocks(TransitiveBlock.serializeTransitiveBlocks(deserializedData, customBossesConfigFields.getFilename()));
+                    player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsRegisteredMessage());
+                    break;
+                case ON_REMOVE:
+                    customBossesConfigFields.setOnRemoveBlockStates(deserializedData);
+                    if (regionalBossEntity.getCustomBossesConfigFields().getFilename().equals(customBossesConfigFields.getFilename()))
+                        regionalBossEntity.setOnRemoveTransitiveBlocks(TransitiveBlock.serializeTransitiveBlocks(deserializedData, customBossesConfigFields.getFilename()));
+                    player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsRegisteredMessage());
+                    break;
+                default:
+                    player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsFailedMessage());
+            }
+        } catch (java.io.UncheckedIOException failure) {
+            Logger.warn("Failed to save block capture for " + customBossesConfigFields.getFilename()
+                    + ": " + failure.getMessage());
+            player.sendMessage(CommandMessagesConfig.getTransitiveBlockLocationsFailedMessage());
+            return;
         }
+        activePlayers.remove(player.getUniqueId(), this);
     }
 
     public enum TransitiveBlockType {

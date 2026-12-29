@@ -2,6 +2,7 @@ package com.magmaguy.elitemobs.skills;
 
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
+import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.InitializeConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.magmacore.util.Logger;
@@ -51,16 +52,11 @@ public class SkillSystemMigration {
         if (flagFile.exists()) {
             // Migration already happened
             migrationComplete = true;
-            Logger.info("[Skills] Skill system migration already complete.");
         } else {
             // First time enabling skill system - create flag file
             migrationComplete = false;
             createMigrationFlag();
-            Logger.warn("[Skills] =================================================");
-            Logger.warn("[Skills] SKILL SYSTEM ACTIVATED FOR THE FIRST TIME");
-            Logger.warn("[Skills] All players will start fresh with new skill data.");
-            Logger.warn("[Skills] Old guild/prestige data is preserved but unused.");
-            Logger.warn("[Skills] =================================================");
+            Logger.info("[Skills] Players start with new skill data. Existing guild and prestige data is preserved.");
         }
     }
 
@@ -80,9 +76,7 @@ public class SkillSystemMigration {
             if (!flagFile.getParentFile().exists()) {
                 flagFile.getParentFile().mkdirs();
             }
-            if (flagFile.createNewFile()) {
-                Logger.info("[Skills] Created migration flag file.");
-            }
+            flagFile.createNewFile();
         } catch (IOException e) {
             Logger.warn("[Skills] Could not create migration flag file: " + e.getMessage());
         }
@@ -155,6 +149,8 @@ public class SkillSystemMigration {
             }
 
             Player player = event.getPlayer();
+            // A new player has no old progress to migrate. The setup page explains skills to new admins.
+            if (!player.hasPlayedBefore() || !DefaultConfig.isSetupDone() && player.hasPermission("elitemobs.initialize")) return;
 
             // Delay the message slightly so it appears after other join messages
             new BukkitRunnable() {

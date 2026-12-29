@@ -1,11 +1,14 @@
 package com.magmaguy.elitemobs.config;
 
+import com.magmaguy.elitemobs.items.ClassLootFamily;
 import com.magmaguy.magmacore.config.ConfigurationFile;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import lombok.Getter;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 public class ItemSettingsConfig extends ConfigurationFile {
     @Getter
@@ -65,13 +68,11 @@ public class ItemSettingsConfig extends ConfigurationFile {
     @Getter
     private static String potionEffectContinuousLore;
     @Getter
-    private static String scrapSucceededMessage;
+    private static double repairCostPerItemLevel;
     @Getter
     private static String eliteEnchantmentColor;
     @Getter
     private static String vanillaEnchantmentColor;
-    @Getter
-    private static String customEnchantmentColor;
     @Getter
     private static String potionEffectColor;
     @Getter
@@ -89,9 +90,12 @@ public class ItemSettingsConfig extends ConfigurationFile {
     @Getter
     private static double eliteDurabilityMultiplier;
     @Getter
-    private static String scrapFailedMessage;
+    private static String repairPaidMessage;
     @Getter
-    private static String scrapNotConfiguredMessage;
+    private static String repairInsufficientFundsMessage;
+    @Getter
+    private static String scrapExchangedMessage;
+    private static final int[] retiredScrapCoinValues = new int[5];
     @Getter
     private static boolean putLootDirectlyIntoPlayerInventory;
     @Getter
@@ -100,8 +104,6 @@ public class ItemSettingsConfig extends ConfigurationFile {
     private static boolean preventEliteItemsFromBreaking;
     @Getter
     private static String noItemDurabilityMessage;
-    @Getter
-    private static String brokenItemSubtitleWarning;
     @Getter
     private static int minimumProcedurallyGeneratedDiamondLootLevelPlusSeven;
     @Getter
@@ -134,8 +136,25 @@ public class ItemSettingsConfig extends ConfigurationFile {
     private static List<String> eliteItemScrollLore;
     @Getter
     private static String eliteItemModel;
+    private static Map<ClassLootSettingsConfig.Difficulty, String> classLootDifficultyNames = Map.of();
+    private static Map<ClassLootFamily, String> classLootFamilyNames = Map.of();
 
     private static ItemSettingsConfig instance;
+
+    /** What class loot names show for $difficulty. */
+    public static String getClassLootDifficultyName(ClassLootSettingsConfig.Difficulty difficulty) {
+        return classLootDifficultyNames.getOrDefault(difficulty, difficulty.name());
+    }
+
+    /** What class loot names show for $weapon and $item. */
+    public static String getClassLootFamilyName(ClassLootFamily family) {
+        return classLootFamilyNames.getOrDefault(family, family.label());
+    }
+
+    /** Coins one old elite scrap of this tier (1 tiny to 5 huge) is worth. */
+    public static int getRetiredScrapCoinValue(int tier) {
+        return tier < 1 || tier > retiredScrapCoinValues.length ? 0 : Math.max(0, retiredScrapCoinValues[tier - 1]);
+    }
 
     public ItemSettingsConfig() {
         super("ItemSettings.yml");
@@ -160,20 +179,22 @@ public class ItemSettingsConfig extends ConfigurationFile {
                 List.of("Sets if procedurally generated loot will have different colors based on the quality of the item."),
                 fileConfiguration, "doMMORPGColorsForItems", true);
         preventCustomItemPlacement = ConfigurationEngine.setBoolean(
-                List.of("Sets if the placement of custom items, like banners or blocks, is prevented.", "This is recommended - custom items break when they are placed and can not be recovered!")
+                List.of("Sets if custom items are kept from being placed, like banners or blocks, or thrown and used up, like Eyes of Ender or bone meal.", "This is recommended - custom items break when they are placed and can not be recovered!")
                 , fileConfiguration, "preventCustomItemPlacement", true);
         loreStructure = ConfigurationEngine.setList(
                 List.of("Sets the format for the lore of custom all EliteMobs items!",
                         "The following are valid placeholders:",
                         "$itemLevel - shows the item level",
                         "$prestigeLevel - shows the prestige level",
-                        "$itemMaterial - shows the base material of the item, like Diamond Sword. Useful when resource pack skins hide the material. Uses the server-side English name",
+                        "$itemMaterial - shows the base material of the item, like Diamond Sword. Useful when resource pack skins hide the material. Uses the English name, or its translation from the language file",
                         "$itemMaxDurability - shows the maximum durability of the item. Lines with this placeholder are skipped for items without durability and unbreakable items",
                         "$weaponOrArmorStats - shows the elite DPS or elite armor stats, depending on the item",
                         "$soulbindInfo - shows who, if anyone, the item is soulbound to",
                         "$itemSource - shows where the item came from, like a mob or a shop",
                         "$ifLore - makes a line only appear if the item has custom lore. Only applies for custom items",
                         "$customLore - shows the entirety of the custom lore. Only applies for custom items",
+                        "$itemSet - shows the item set this item belongs to, with worn pieces in green and missing pieces in red. Without this placeholder it shows right after $customLore. A custom item can also put $itemSet in its own lore",
+                        "$ifItemSet - makes a line only appear if the item belongs to an item set",
                         "$ifEnchantments - makes a line only appear if the item has any enchantments",
                         "$enchantments - shows the enchantments on the item",
                         "$eliteEnchantments - shows the elite enchantments on the item",
@@ -286,9 +307,6 @@ public class ItemSettingsConfig extends ConfigurationFile {
         vanillaEnchantmentColor = ConfigurationEngine.setString(
                 List.of("Sets the characters prefixed to vanilla enchantments in item lore."),
                 file, fileConfiguration, "vanillaEnchantmentLoreColor", "&7◇", false);
-        customEnchantmentColor = ConfigurationEngine.setString(
-                List.of("Sets the characters prefixed to custom enchantments in item lore."),
-                file, fileConfiguration, "customEnchantmentColor", "&3◇", false);
         potionEffectColor = ConfigurationEngine.setString(
                 List.of("Sets the characters prefixed to potion effects in item lore."),
                 file, fileConfiguration, "potionEffectLoreColor", "&5◇", false);
@@ -316,15 +334,29 @@ public class ItemSettingsConfig extends ConfigurationFile {
                         "Values between 0.0 and 1.0 lower the durability loss and values above 1.0 increase it.",
                         "Example: 0.5 deals 50% of the durability loss, 2.0 deals 200% of the durability loss."),
                 fileConfiguration, "eliteItemsDurabilityLossMultiplier", 1d);
-        scrapSucceededMessage = ConfigurationEngine.setString(
-                List.of("Sets the message that appears when item scrapping is successful."),
-                file, fileConfiguration, "scrapSucceededMessageV2", "&8[EliteMobs] &2Scrapping succeeded $amount times!", true);
-        scrapFailedMessage = ConfigurationEngine.setString(
-                List.of("Sets message that appears when item scrapping fails."),
-                file, fileConfiguration, "scrapFailedMessageV2", "&8[EliteMobs] &cScrapping failed $amount times!", true);
-        scrapNotConfiguredMessage = ConfigurationEngine.setString(
-                List.of("Sets the message that appears when the scrapper has no scrap item configured to produce."),
-                file, fileConfiguration, "scrapNotConfiguredMessage", "&cThe scrapper has no scrap item configured — contact an admin.", true);
+        repairCostPerItemLevel = ConfigurationEngine.setDouble(
+                List.of("Sets how many elite coins a full repair costs per item level.",
+                        "A repair costs this value x the item level x the share of durability missing, rounded up.",
+                        "Example: 1.0 makes a half-broken level 100 item cost 50 coins. 0 makes repairs free."),
+                fileConfiguration, "repairCostPerItemLevel", 1d);
+        repairPaidMessage = ConfigurationEngine.setString(
+                List.of("Sets the message sent after a player pays for a repair."),
+                file, fileConfiguration, "repairPaidMessage", "&8[EliteMobs] &fYou spent $price $currencyName to repair $itemName&f! You now have $currentAmount $currencyName.", true);
+        repairInsufficientFundsMessage = ConfigurationEngine.setString(
+                List.of("Sets the message sent when a player cannot afford a repair."),
+                file, fileConfiguration, "repairInsufficientFundsMessage", "&8[EliteMobs] &c$price $currencyName is required to repair $itemName&c, but you only have $currentAmount!", true);
+        scrapExchangedMessage = ConfigurationEngine.setString(
+                List.of("Sets the message sent when a player exchanges old elite scrap for coins in the repair menu."),
+                file, fileConfiguration, "scrapExchangedMessage", "&8[EliteMobs] &2Repairs now cost $currencyName. You received $price $currencyName for $amount scrap!", true);
+        retiredScrapCoinValues[0] = ConfigurationEngine.setInt(
+                List.of("Sets how many elite coins old elite scrap is worth. Scrap is no longer used for repairs.",
+                        "The repair and sell menus exchange scrap players still have at these values,",
+                        "and loot entries that still list elite scrap pay these coins instead."),
+                fileConfiguration, "retiredScrapCoinValue.tiny", 5);
+        retiredScrapCoinValues[1] = ConfigurationEngine.setInt(fileConfiguration, "retiredScrapCoinValue.small", 30);
+        retiredScrapCoinValues[2] = ConfigurationEngine.setInt(fileConfiguration, "retiredScrapCoinValue.medium", 80);
+        retiredScrapCoinValues[3] = ConfigurationEngine.setInt(fileConfiguration, "retiredScrapCoinValue.large", 150);
+        retiredScrapCoinValues[4] = ConfigurationEngine.setInt(fileConfiguration, "retiredScrapCoinValue.huge", 225);
         putLootDirectlyIntoPlayerInventory = ConfigurationEngine.setBoolean(
                 List.of("Sets if elite loot should be placed directly into players' inventories."),
                 fileConfiguration, "putLootDirectlyIntoPlayerInventory", false);
@@ -340,10 +372,6 @@ public class ItemSettingsConfig extends ConfigurationFile {
         noItemDurabilityMessage = ConfigurationEngine.setString(
                 List.of("Sets the characters prefixed to vanilla enchantments in item lore."),
                 file, fileConfiguration, "noItemDurabilityMessage", "&8[EliteMobs] $item &4is broken! It won't work until repaired!", true);
-        brokenItemSubtitleWarning = ConfigurationEngine.setString(
-                List.of("Subtitle shown to a player when their attack is cancelled because their held elite weapon is broken.",
-                        "Set to an empty string to disable the subtitle."),
-                file, fileConfiguration, "brokenItemSubtitleWarning", "&cYour weapon is broken!", true);
         minimumProcedurallyGeneratedDiamondLootLevelPlusSeven = ConfigurationEngine.setInt(
                 List.of("Sets the minimum level, +7, of bosses that can procedurally generated drop diamond gear in EliteMobs.",
                         "There is no procedurally generated netherite gear in EliteMobs, only custom loot."),
@@ -403,5 +431,17 @@ public class ItemSettingsConfig extends ConfigurationFile {
                         "&felite item!"),
                 true);
         eliteItemModel = ConfigurationEngine.setString(List.of(), file, fileConfiguration, "eliteItemModel", "elitemobs:elitescroll/elitescroll", false);
+        Map<ClassLootSettingsConfig.Difficulty, String> difficultyNames = new EnumMap<>(ClassLootSettingsConfig.Difficulty.class);
+        for (ClassLootSettingsConfig.Difficulty difficulty : ClassLootSettingsConfig.Difficulty.values())
+            difficultyNames.put(difficulty, ConfigurationEngine.setString(List.of(
+                            "Sets what class loot item names show for $difficulty on " + difficulty + " difficulty loot"), file,
+                    fileConfiguration, "classLootDifficultyNames." + difficulty, difficulty.name(), true));
+        classLootDifficultyNames = Map.copyOf(difficultyNames);
+        Map<ClassLootFamily, String> familyNames = new EnumMap<>(ClassLootFamily.class);
+        for (ClassLootFamily family : ClassLootFamily.values())
+            familyNames.put(family, ConfigurationEngine.setString(List.of(
+                            "Sets what class loot item names show for $weapon and $item on " + family + " loot"), file,
+                    fileConfiguration, "classLootFamilyNames." + family, family.label(), true));
+        classLootFamilyNames = Map.copyOf(familyNames);
     }
 }

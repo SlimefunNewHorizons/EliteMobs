@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: IRON_GOLEM
+name: "$bossLevel &b&lGuardian Estelar"
+level: dynamic
+healthMultiplier: 5.0
+damageMultiplier: 1.5
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_lightning.yml
+- invulnerability_knockback.yml
+- attack_push.yml

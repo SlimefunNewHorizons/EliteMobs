@@ -63,23 +63,23 @@ public class EliteItemManager {
         //Ranged damage works differently. 6.0 damage is the best case scenario for the average arrow so that is the value used.
         if (itemStack.getType() == Material.BOW) return 6.0;
         if (itemStack.getType() == Material.CROSSBOW) return 7.0;
+        org.bukkit.attribute.Attribute attackDamageAttribute;
         //Check the default modifiers - these are usually the only modifiers
         try {
-            for (AttributeModifier attributeModifier : itemStack.getType().getDefaultAttributeModifiers(EquipmentSlot.HAND).get(AttributeManager.getAttribute("generic_attack_damage")))
+            attackDamageAttribute = AttributeManager.getAttribute("generic_attack_damage");
+            for (AttributeModifier attributeModifier : itemStack.getType().getDefaultAttributeModifiers(EquipmentSlot.HAND).get(attackDamageAttribute))
                 defaultDamage = attributeCrawler(defaultDamage, attributeModifier);
         } catch (NoSuchMethodError e) {
             //If you're on an ancient version the damage will not work that well for the default materials.
             return 1.0;
         }
         //Check custom modifiers - this should only happen when third party plugins step in
-        if (itemStack.getItemMeta() != null &&
-                itemStack.getItemMeta().getAttributeModifiers() != null &&
-                itemStack.getItemMeta().getAttributeModifiers(EquipmentSlot.HAND).containsKey(AttributeManager.getAttribute("generic_attack_damage")))
-            for (AttributeModifier attributeModifier :
-                    itemStack
-                    .getItemMeta()
-                    .getAttributeModifiers()
-                    .get(AttributeManager.getAttribute("generic_attack_damage")))
+        //getItemMeta() returns a fresh copy each call, so it is read once
+        ItemMeta itemMeta = itemStack.getItemMeta();
+        if (itemMeta != null &&
+                itemMeta.getAttributeModifiers() != null &&
+                itemMeta.getAttributeModifiers(EquipmentSlot.HAND).containsKey(attackDamageAttribute))
+            for (AttributeModifier attributeModifier : itemMeta.getAttributeModifiers().get(attackDamageAttribute))
                 defaultDamage = attributeCrawler(defaultDamage, attributeModifier);
         return defaultDamage;
     }
@@ -153,9 +153,10 @@ public class EliteItemManager {
     public static double getWeaponLevel(@Nullable ItemStack itemStack) {
         //The weapon level takes the base stats of the item and the elite damage attribute into account. Elite sharpness
         //is a part of the rarity, so it does not figure into the level math
+        double attackSpeed = getAttackSpeed(itemStack);
         return Math.max(Math.round(
-                (getDPS(getAttackSpeed(itemStack), getBaseDamage(itemStack)) +
-                        getDPS(getAttackSpeed(itemStack), ItemTagger.getEliteDamageAttribute(itemStack)))
+                (getDPS(attackSpeed, getBaseDamage(itemStack)) +
+                        getDPS(attackSpeed, ItemTagger.getEliteDamageAttribute(itemStack)))
                         / CombatSystem.DPS_PER_LEVEL
         ), 0);
     }
@@ -179,9 +180,16 @@ public class EliteItemManager {
 
         // Note: this means Sharpness works on bows and Power works on weapons.
         // By default, this state is not reachable, so it doesn't really matter.
-        int enchantmentLevel = ItemTagger.getEnchantment(itemMeta, Enchantment.SHARPNESS.getKey()) +
+        return calculateDamageEnchantmentBonus(getDamageEnchantmentLevels(itemStack));
+    }
+
+    /** Sharpness plus Power levels on one item, stored elite level first, vanilla as fallback. */
+    public static int getDamageEnchantmentLevels(@Nullable ItemStack itemStack) {
+        if (itemStack == null) return 0;
+        ItemMeta itemMeta = itemStack.getItemMeta();
+        if (itemMeta == null) return 0;
+        return ItemTagger.getEnchantment(itemMeta, Enchantment.SHARPNESS.getKey()) +
                 ItemTagger.getEnchantment(itemMeta, Enchantment.POWER.getKey());
-        return calculateDamageEnchantmentBonus(enchantmentLevel);
     }
 
     public static double getEliteDamageEnchantmentMultiplier(@Nullable ItemStack itemStack) {
@@ -218,17 +226,29 @@ public class EliteItemManager {
      * @return Elite protection value
      */
     public static double getEliteDefense(@Nullable ItemStack itemStack) {
-        if (itemStack == null || itemStack.getItemMeta() == null) return 0D;
+        if (itemStack == null) return 0D;
+        return getEliteDefense(itemStack, itemStack.getItemMeta());
+    }
+
+    /** Same as {@link #getEliteDefense(ItemStack)} for a meta the caller already read from the item. */
+    public static double getEliteDefense(@Nullable ItemStack itemStack, @Nullable ItemMeta itemMeta) {
+        if (itemStack == null || itemMeta == null) return 0D;
         //Since there are 4 pieces of armor, this gets divided by 4
         double materialValue = CombatSystem.getMaterialTier(itemStack.getType()) / 4D;
-        double defenseAttribute = ItemTagger.getEliteDefenseAttribute(itemStack);
+        double defenseAttribute = ItemTagger.getEliteDefenseAttribute(itemMeta);
         return materialValue + defenseAttribute;
     }
 
     public static double getArmorLevel(@Nullable ItemStack itemStack) {
-        if (itemStack == null || itemStack.getItemMeta() == null) return 0D;
+        if (itemStack == null) return 0D;
+        return getArmorLevel(itemStack, itemStack.getItemMeta());
+    }
+
+    /** Same as {@link #getArmorLevel(ItemStack)} for a meta the caller already read from the item. */
+    public static double getArmorLevel(@Nullable ItemStack itemStack, @Nullable ItemMeta itemMeta) {
+        if (itemStack == null || itemMeta == null) return 0D;
         //Each piece of armor lowers damage by .25, and .25 damage represents 1 level, so the level is the protection * 4
-        return getEliteDefense(itemStack) * 4D;
+        return getEliteDefense(itemStack, itemMeta) * 4D;
     }
 
     public static double getBonusEliteDefense(@Nullable ItemStack itemStack) {
@@ -271,6 +291,11 @@ public class EliteItemManager {
     }
 
     public static boolean isWeapon(@Nullable ItemStack itemStack) {
+        return isWeapon(itemStack, com.magmaguy.elitemobs.skills.WeaponIdentityResolver.isMagicWeapon(itemStack));
+    }
+
+    public static boolean isWeapon(@Nullable ItemStack itemStack, boolean magicWeapon) {
+        if (magicWeapon) return true;
         if (itemStack == null) return false;
         //Wooden axe stats are so bad they can't even get detected properly
         if (itemStack.getType().equals(Material.WOODEN_AXE) || itemStack.getType().equals(Material.CROSSBOW))
@@ -314,11 +339,18 @@ public class EliteItemManager {
         if (!itemStack.hasItemMeta()) return false;
         if (!ItemTagger.isEliteItem(itemStack)) return false;
         if (!(itemStack.getItemMeta() instanceof Damageable damageable)) return false;
-        if (itemStack.getType().getMaxDurability() == 0) return false;
-        return damageable.getDamage() + 1 >= itemStack.getType().getMaxDurability();
+        if (com.magmaguy.elitemobs.items.ItemDurability.maximum(itemStack) == 0) return false;
+        return damageable.getDamage() + 1 >= com.magmaguy.elitemobs.items.ItemDurability.maximum(itemStack);
     }
 
     public static void setEliteLevel(@Nullable ItemStack itemStack, int level) {
+        if (itemStack == null) return;
+        initializeEliteLevel(itemStack, level);
+        new EliteItemLore(itemStack, false);
+    }
+
+    /** Sets level metadata during construction; the caller renders lore after completing the item. */
+    public static void initializeEliteLevel(@Nullable ItemStack itemStack, int level) {
         if (itemStack == null) return;
         registerEliteItem(itemStack);
         ItemTagger.setItemLevel(itemStack, level);
@@ -331,7 +363,6 @@ public class EliteItemManager {
             if (defense > 0)
                 ItemTagger.setEliteDefenseAttribute(itemStack, defense);
         }
-        new EliteItemLore(itemStack, false);
     }
 
     public static void setEliteLevel(@Nullable ItemStack itemStack, int level, boolean onlyArmorOrWeapons) {
@@ -380,7 +411,13 @@ public class EliteItemManager {
     public static void tagArrow(@Nullable Projectile projectile) {
         if (projectile == null) return;
         if (!(projectile.getShooter() instanceof Player)) return;
-        ItemTagger.setEliteDamageAttribute(projectile, getEliteMobsSpecificDamage(((Player) projectile.getShooter()).getInventory().getItemInMainHand()));
+        tagArrow(projectile, ((Player) projectile.getShooter()).getInventory().getItemInMainHand());
+    }
+
+    /** Tags a projectile from the exact weapon snapshot that launched it. */
+    public static void tagArrow(@Nullable Projectile projectile, @Nullable ItemStack weapon) {
+        if (projectile == null || !(projectile.getShooter() instanceof Player)) return;
+        ItemTagger.setEliteDamageAttribute(projectile, getEliteMobsSpecificDamage(weapon));
     }
 
     public static double getArrowEliteDamage(@Nullable Projectile projectile) {

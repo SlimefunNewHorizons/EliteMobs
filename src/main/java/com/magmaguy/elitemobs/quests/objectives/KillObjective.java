@@ -9,6 +9,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 
 public abstract class KillObjective extends Objective {
+    private static final long serialVersionUID = 4117336758371444395L;
 
     protected KillObjective(int targetAmount, String objectiveName) {
         super(targetAmount, objectiveName);
@@ -22,7 +23,7 @@ public abstract class KillObjective extends Objective {
             for (Player player : PartyManager.expandSharedCreditParticipants(
                     event.getEliteEntity().getDamagers().keySet(), event.getEliteEntity())) {
                 if (!player.hasMetadata("NPC") && PlayerData.isInMemory(player.getUniqueId()))
-                    for (Quest quest : PlayerData.getQuests(player.getUniqueId()))
+                    for (Quest quest : new java.util.ArrayList<>(PlayerData.getQuests(player.getUniqueId())))
                         if (quest != null)
                             for (Objective objective : quest.getQuestObjectives().getObjectives())
                                 if (objective instanceof KillObjective)

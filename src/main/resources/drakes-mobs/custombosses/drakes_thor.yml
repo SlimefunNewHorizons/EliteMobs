@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: VINDICATOR
+name: "$bossLevel &b&lThor, Martillo de Asgard"
+level: dynamic
+healthMultiplier: 5.8
+damageMultiplier: 1.75
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_lightning.yml
+- attack_push.yml
+- invulnerability_knockback.yml

@@ -4,6 +4,7 @@ import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.commands.admin.RemoveCommand;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEventFilter;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
+import com.magmaguy.elitemobs.advancedcombat.abilities.ClassAbilityProjectileCarrier;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.thirdparty.custommodels.CustomModelInterface;
@@ -17,6 +18,7 @@ import com.magmaguy.freeminecraftmodels.customentity.ModeledEntityLeftClickCallb
 import com.magmaguy.freeminecraftmodels.customentity.ModeledEntityRightClickCallback;
 import com.magmaguy.freeminecraftmodels.customentity.core.Bone;
 import com.magmaguy.freeminecraftmodels.customentity.core.OBBHitDetection;
+import com.magmaguy.freeminecraftmodels.customentity.core.Skeleton;
 import lombok.Getter;
 import org.bukkit.Location;
 import org.bukkit.entity.AbstractArrow;
@@ -30,6 +32,9 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.scheduler.BukkitRunnable;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -39,10 +44,29 @@ public class CustomModelFMM implements CustomModelInterface {
     @Getter
     private final DynamicEntity dynamicEntity;
 
-    public CustomModelFMM(LivingEntity livingEntity, String modelName, String nametagName) {
-        dynamicEntity = DynamicEntity.create(modelName, livingEntity);
+    public CustomModelFMM(LivingEntity livingEntity, String modelName, String nametagName, boolean rideable) {
+        // FMM normally hides the body from clients. A client that cannot see a vehicle never seats its
+        // passenger, so mounts keep the body tracked and only make it invisible.
+        dynamicEntity = rideable
+                ? DynamicEntity.createWithInvisibility(modelName, livingEntity)
+                : DynamicEntity.create(modelName, livingEntity);
         if (dynamicEntity == null) return;
         dynamicEntity.setDisplayName(nametagName);
+    }
+
+    public boolean setNameLines(List<String> lines, float scale, double gap) {
+        if (dynamicEntity == null) return false;
+        dynamicEntity.setDisplayNameLines(lines);
+        dynamicEntity.setDisplayNameScale(scale);
+        dynamicEntity.setDisplayNameLineGap(gap);
+        dynamicEntity.setDisplayNameVisible(true);
+        return true;
+    }
+
+    public boolean setLookTarget(Location target) {
+        if (dynamicEntity == null) return false;
+        dynamicEntity.setLookTarget(target);
+        return true;
     }
 
     public CustomModelFMM(LivingEntity livingEntity, String modelName, String nametagName,
@@ -50,6 +74,10 @@ public class CustomModelFMM implements CustomModelInterface {
                           ModeledEntityRightClickCallback rightClickCallback) {
         dynamicEntity = DynamicEntity.create(modelName, livingEntity);
         if (dynamicEntity == null) return;
+        // NPC models use click interactions, never hostile contact. Patrols need AI enabled,
+        // so FMM's AI guard cannot distinguish these villagers from combat models.
+        dynamicEntity.setDamagesOnContact(false);
+        dynamicEntity.setHitboxContactCallback(null);
         dynamicEntity.setDisplayName(nametagName);
         if (leftClickCallback != null) dynamicEntity.setLeftClickCallback(leftClickCallback);
         if (rightClickCallback != null) dynamicEntity.setRightClickCallback(rightClickCallback);
@@ -63,18 +91,41 @@ public class CustomModelFMM implements CustomModelInterface {
         return ModeledEntityManager.modelExists(modelName);
     }
 
+    /** Prevents FMM from cancelling or re-routing a projectile damage event already owned by EliteMobs. */
+    public static void runProjectileDamageBypass(Runnable damageCall) {
+        boolean previousApplyDamage = OBBHitDetection.applyDamage;
+        boolean previousBypassProjectileRedirect = OBBHitDetection.bypassProjectileRedirect;
+        OBBHitDetection.applyDamage = true;
+        OBBHitDetection.bypassProjectileRedirect = true;
+        try {
+            damageCall.run();
+        } finally {
+            OBBHitDetection.applyDamage = previousApplyDamage;
+            OBBHitDetection.bypassProjectileRedirect = previousBypassProjectileRedirect;
+        }
+    }
+
     @Override
     public void shoot() {
-        if (dynamicEntity == null) return;
-        if (dynamicEntity.hasAnimation("attack_ranged")) dynamicEntity.playAnimation("attack_ranged", false, false);
-        else if (dynamicEntity.hasAnimation("attack")) dynamicEntity.playAnimation("attack", false, false);
+        playFirst("attack.ranged", "attack_ranged", "attack");
     }
 
     @Override
     public void melee() {
+        playFirst("attack.melee", "attack_melee", "attack");
+    }
+
+    /**
+     * Plays the first of these the model has. The underscore names are the older spelling, asked for by name so models
+     * made for them still attack on FreeMinecraftModels releases that predate the dotted names.
+     */
+    private void playFirst(String... names) {
         if (dynamicEntity == null) return;
-        if (dynamicEntity.hasAnimation("attack_melee")) dynamicEntity.playAnimation("attack_melee", false, false);
-        else if (dynamicEntity.hasAnimation("attack")) dynamicEntity.playAnimation("attack", false, false);
+        for (String name : names)
+            if (dynamicEntity.hasAnimation(name)) {
+                dynamicEntity.playAnimation(name, false, false);
+                return;
+            }
     }
 
     @Override
@@ -88,6 +139,7 @@ public class CustomModelFMM implements CustomModelInterface {
     public void setName(String nametagName, boolean visible) {
         if (dynamicEntity == null) return;
         dynamicEntity.setDisplayName(nametagName);
+        dynamicEntity.setDisplayNameVisible(visible);
     }
 
     @Override
@@ -117,15 +169,44 @@ public class CustomModelFMM implements CustomModelInterface {
 
     @Override
     public boolean hasNametagBone() {
-        if (dynamicEntity == null) return true;
-        List<Bone> nametagBones = dynamicEntity.getNametagBones();
-        return nametagBones != null && !nametagBones.isEmpty();
+        // FMM provides a hitbox-top fallback when no authored name anchor exists.
+        return dynamicEntity != null;
     }
 
     @Override
     public void setSyncMovement(boolean syncMovement) {
         if (dynamicEntity == null) return;
         dynamicEntity.setSyncMovement(syncMovement);
+    }
+
+    @Override
+    public boolean bonesRideEntity() {
+        if (IS_RIDDEN == null || dynamicEntity == null) return false;
+        Skeleton skeleton = dynamicEntity.getSkeleton();
+        if (skeleton == null) return false;
+        try {
+            return (boolean) IS_RIDDEN.invokeExact(skeleton);
+        } catch (Throwable throwable) {
+            return false;
+        }
+    }
+
+    @Override
+    public Set<UUID> getModelViewers() {
+        // FMM shows a hidden body only to the model's viewers, so only their clients can seat a rider on it.
+        if (dynamicEntity == null || dynamicEntity.getSkeleton() == null) return Set.of();
+        return dynamicEntity.getSkeleton().getSkeletonWatchers().getViewers();
+    }
+
+    // Skeleton#isRidden arrived with FMM 2.12.7. Older FMM always teleports its bones, so nothing rides its bodies.
+    private static final MethodHandle IS_RIDDEN = findIsRidden();
+
+    private static MethodHandle findIsRidden() {
+        try {
+            return MethodHandles.publicLookup().findVirtual(Skeleton.class, "isRidden", MethodType.methodType(boolean.class));
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return null;
+        }
     }
 
     /**
@@ -189,13 +270,21 @@ public class CustomModelFMM implements CustomModelInterface {
 
         @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
         public void onFmmProjectileHit(ModeledEntityHitByProjectileEvent event) {
+            Projectile projectile = event.getProjectile();
+            if (ClassAbilityProjectileCarrier.isCarrier(projectile)) {
+                event.setCancelled(true);
+                Entity underlying = event.getEntity().getUnderlyingEntity();
+                ClassAbilityProjectileCarrier.tryModeledImpact(projectile, underlying);
+                event.getEntity().getSkeleton().tint();
+                return;
+            }
+
             Entity underlying = event.getEntity().getUnderlyingEntity();
             if (!(underlying instanceof LivingEntity)) return;
 
             EliteEntity eliteEntity = EntityTracker.getEliteMobEntity(underlying);
             if (eliteEntity == null || !eliteEntity.isValid()) return;
 
-            Projectile projectile = event.getProjectile();
             if (!(projectile.getShooter() instanceof Player player)) return;
 
             event.setCancelled(true);
@@ -213,17 +302,10 @@ public class CustomModelFMM implements CustomModelInterface {
                 damage = Math.max(1.0, Math.ceil(arrow.getDamage() * projectile.getVelocity().length()));
             }
 
-            boolean previousApplyDamage = OBBHitDetection.applyDamage;
-            boolean previousBypassProjectileRedirect = OBBHitDetection.bypassProjectileRedirect;
-            OBBHitDetection.applyDamage = true;
-            OBBHitDetection.bypassProjectileRedirect = true;
-            try {
+            double modeledDamage = damage;
+            runProjectileDamageBypass(() ->
                 EliteMobDamagedByPlayerEventFilter.applyModeledProjectileHit(
-                        player, eliteEntity, projectile, damage);
-            } finally {
-                OBBHitDetection.applyDamage = previousApplyDamage;
-                OBBHitDetection.bypassProjectileRedirect = previousBypassProjectileRedirect;
-            }
+                        player, eliteEntity, projectile, modeledDamage));
             event.getEntity().getSkeleton().tint();
         }
     }

@@ -1,5 +1,7 @@
 package com.magmaguy.elitemobs.api;
 
+import com.magmaguy.elitemobs.skills.bonuses.skills.hoes.DeathsEmbraceSkill;
+
 import com.magmaguy.elitemobs.EliteMobs;
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.utils.EliteItemManager;
@@ -8,16 +10,18 @@ import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.dungeons.EliteMobsWorld;
-import com.magmaguy.elitemobs.entitytracker.CustomProjectileData;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.items.ItemTagger;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
+import com.magmaguy.elitemobs.skills.MagicStrike;
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.skills.WeaponIdentityResolver;
 import com.magmaguy.elitemobs.skills.SkillXPCalculator;
 import com.magmaguy.elitemobs.skills.bonuses.PlayerSkillSelection;
+import com.magmaguy.elitemobs.skills.bonuses.ProcRoll;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.ConditionalSkill;
@@ -37,6 +41,8 @@ import com.magmaguy.elitemobs.skills.bonuses.skills.maces.StunningForceSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.swords.ExposeWeaknessSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.swords.RiposteSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.tridents.PoseidonsFavorSkill;
+import com.magmaguy.elitemobs.skills.bonuses.skills.wands.HexBrandSkill;
+import com.magmaguy.elitemobs.skills.bonuses.skills.wands.UnravelSkill;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardCompatibility;
 import com.magmaguy.elitemobs.thirdparty.worldguard.WorldGuardFlagChecker;
 import com.magmaguy.elitemobs.utils.DebugMessage;
@@ -63,7 +69,7 @@ import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
+import java.util.Set;
 
 /**
  * Event fired when an elite mob takes damage from a player.
@@ -118,8 +124,8 @@ import java.util.concurrent.ThreadLocalRandom;
  *       <td>{@link WeaponOffenseCalculator#getSweepMultiplier}</td></tr>
  *   <tr><td>equipmentEnchantmentMultiplier</td><td>1.0 + Sharpness / Power levels × 0.025 from equipped items</td><td>multiplicative</td>
  *       <td>{@link ElitePlayerInventory#getEliteEnchantmentDamage}</td></tr>
- *   <tr><td>enchantmentMultiplier</td><td>1.0 + eliteEnchantLvl × 0.025</td><td>[1.0, ~1.2]</td>
- *       <td>Smite / Bane of Arthropods (elite-only levels)</td></tr>
+ *   <tr><td>enchantmentMultiplier</td><td>1.0 + Smite / Bane levels × 0.025 from equipped items, vs sensitive mobs</td><td>multiplicative</td>
+ *       <td>{@link ElitePlayerInventory#getSmiteLevel} / {@link ElitePlayerInventory#getBaneOfArthropodsLevel}</td></tr>
  *   <tr><td>damageModifier</td><td>boss-specific damage reduction</td><td>[0, 1]</td>
  *       <td>CustomBossEntity config</td></tr>
  *   <tr><td>combatMultiplier</td><td>global config multiplier</td><td>configurable</td>
@@ -135,7 +141,7 @@ import java.util.concurrent.ThreadLocalRandom;
  *     → Branch by cause:
  *       ├─ !validPlayer        → raw vanilla damage (NPC plugins)
  *       ├─ bypass              → raw event damage (custom powers)
- *       ├─ THORNS              → calculateThornsDamage()
+ *       ├─ THORNS (EliteThorns) → calculateThornsDamage(); vanilla Thorns events are cancelled
  *       ├─ ENTITY_ATTACK  ─┐
  *       ├─ SWEEP_ATTACK    ├──→ playerToEliteDamageFormula()
  *       ├─ PROJECTILE      ─┘
@@ -208,7 +214,9 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * <h2>Special Cases</h2>
  * <ul>
- *   <li><b>Thorns</b>: Formula-based ({@code baseDamage × thornsLevel × 0.02}), not flat damage.</li>
+ *   <li><b>Thorns</b>: Formula-based ({@code baseDamage × thornsLevel × 0.025}), every level summed across
+ *       the armor. {@link com.magmaguy.elitemobs.combatsystem.EliteThorns} decides when it goes off and the damage
+ *       goes straight to health, so vanilla's per-piece rolls and the elite's damage cooldown do not apply.</li>
  *   <li><b>Sweep</b>: Secondary targets take 25% of primary damage.</li>
  *   <li><b>NPC plugins</b>: Non-valid players use raw vanilla event damage (bypass formula).</li>
  *   <li><b>Custom/bypass damage</b>: Boss powers that set bypass=true use raw event damage.</li>
@@ -217,7 +225,7 @@ import java.util.concurrent.ThreadLocalRandom;
  * </ul>
  *
  * @see PlayerDamagedByEliteMobEvent The defensive (elite → player) mirror of this event
- * @see WeaponOffenseCalculator Weapon adjustment curve and sweep/thorns constants
+ * @see WeaponOffenseCalculator Weapon adjustment curve and sweep constants
  * @see ArmorDefenseCalculator The defensive gear curve that this weapon curve mirrors
  * @see LevelScaling#calculateBaseDamageToElite Base damage calculation
  * @see LevelScaling#calculateOffensiveSkillAdjustment Skill adjustment calculation
@@ -226,12 +234,17 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
 
     private static final HandlerList handlers = new HandlerList();
     // Cross-skill target debuff bonuses, processed in the same fixed order the previous
-    // hand-rolled blocks ran in: HuntersMark, DeathMark, Judgment, ExposeWeakness.
+    // hand-rolled blocks ran in: HuntersMark, DeathMark, Judgment, ExposeWeakness; then the
+    // wand debuffs, HexBrand and Unravel.
     private static final List<String> TARGET_DEBUFF_SKILL_IDS = List.of(
             HuntersMarkSkill.SKILL_ID,
             DeathMarkSkill.SKILL_ID,
             JudgmentSkill.SKILL_ID,
-            ExposeWeaknessSkill.SKILL_ID);
+            ExposeWeaknessSkill.SKILL_ID,
+            HexBrandSkill.SKILL_ID,
+            UnravelSkill.SKILL_ID);
+    private final ClassAbilityDamageAttribution classAbilityDamageAttribution =
+            new ClassAbilityDamageAttribution();
     @Getter
     private final Entity entity;
     @Getter
@@ -268,6 +281,19 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
     @Getter
     @Setter
     private int rangedSkillLevel = 0;
+
+    /**
+     * The staff or wand attack this event is the primary hit of, or null for every other hit.
+     * Magic hits are custom damage, but unlike skill side effects they still run weapon skills.
+     */
+    @Getter
+    @Setter
+    private CombatDamageContext.MagicHit magicHit = null;
+
+    /** The staff or wand attack shape of this hit, or null when it is not a primary magic hit. */
+    public MagicStrike getMagicStrike() {
+        return magicHit == null ? null : magicHit.strike();
+    }
 
     /**
      * Event fired when an elite is damaged by a player.
@@ -353,6 +379,29 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
         return getDamage() / 1.5D;
     }
 
+    /** Applies a live class ability's damage multiplier and records its real contribution. */
+    public void applyClassAbilityDamageMultiplier(String abilityId, double multiplier) {
+        double modifiedDamage = classAbilityDamageAttribution.applyMultiplier(
+                abilityId, getDamage(), multiplier);
+        super.setDamage(modifiedDamage);
+    }
+
+    /** Damage present in the final hit only because one or more active class abilities modified it. */
+    public double getClassAbilityBonusDamage() {
+        return classAbilityDamageAttribution.bonusDamage(getDamage());
+    }
+
+    public Set<String> getClassAbilityDamageSources() {
+        return classAbilityDamageAttribution.sources();
+    }
+
+    @Override
+    public void setDamage(double damage) {
+        double previousDamage = getDamage();
+        super.setDamage(damage);
+        classAbilityDamageAttribution.observeReplacement(previousDamage, damage);
+    }
+
     /**
      * Combines one skill's multiplier into the running total. Additive for every weapon type:
      * each skill contributes its bonus fraction, so three skills at 1.2x total 1.6x rather than
@@ -380,6 +429,10 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
      * This prevents weapon-switch bugs where the player switches weapons between firing and impact.
      */
     public void applySkillBonuses() {
+        // Child arrows keep formula damage and source identity, but cannot proc another skill.
+        if (entityDamageByEntityEvent != null
+                && entityDamageByEntityEvent.getDamager() instanceof Projectile projectile
+                && ItemTagger.isSecondaryArrow(projectile)) return;
         if (player == null || player.hasMetadata("NPC")) return;
         if (SkillsConfig.isWorldExcludedFromSkills(player)) return;
         if (!ElitePlayerInventory.playerInventories.containsKey(player.getUniqueId())) return;
@@ -387,10 +440,18 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
         final boolean debug = DebugMessage.isDebugEnabled(player);
 
         // For ranged attacks, use skill type/level from launch time (stored in PDC).
-        // For melee, read from current mainhand.
+        // For melee, read from the attacking item: the main hand, or a spear charged from either hand.
         SkillType weaponSkillType;
         int skillLevel;
-        if (rangedSkillType != null) {
+        if (magicHit != null) {
+            // The attack was captured at cast time; the player may hold something else on impact.
+            weaponSkillType = magicHit.skill();
+            skillLevel = SkillBonusRegistry.getPlayerSkillLevel(player, weaponSkillType);
+        } else if (rangedAttack) {
+            // Ranged identity is captured from the firing item. Missing or invalid launch
+            // metadata must not turn a delayed projectile into whatever the player happens to
+            // hold when it lands.
+            if (rangedSkillType == null) return;
             weaponSkillType = rangedSkillType;
             skillLevel = rangedSkillLevel > 0 ? rangedSkillLevel : SkillBonusRegistry.getPlayerSkillLevel(player, weaponSkillType);
         } else {
@@ -412,6 +473,14 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
             SkillBonus skill = SkillBonusRegistry.getSkillById(skillId);
             if (skill == null || !skill.isEnabled()) continue;
             if (!skill.meetsLevelRequirement(skillLevel)) continue;
+
+            if (skill instanceof DeathsEmbraceSkill deathsEmbrace) {
+                double passiveMultiplier = 1D + deathsEmbrace.getPassiveDamageBonus(skillLevel);
+                damageMultiplier = mergeOffensiveMultiplier(damageMultiplier, passiveMultiplier);
+                if (debug) debugLog.append(skill.getBonusName()).append("=")
+                        .append(String.format("%.2fx", passiveMultiplier)).append(" ");
+                continue;
+            }
 
             // Skip skills that don't affect damage - they'll be processed in second pass
             // Exception: Avatar of Judgment applies damage boost via buff check even though
@@ -491,34 +560,26 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
     private void processSideEffectSkill(SkillBonus skill, int skillLevel) {
         switch (skill.getBonusType()) {
             case PROC -> {
-                if (skill instanceof ProcSkill procSkill) {
+                if (skill instanceof ProcSkill procSkill && procSkill.canProc(player, this)) {
                     double procChance = procSkill.getProcChance(skillLevel);
-                    if (ThreadLocalRandom.current().nextDouble() < procChance
+                    if (ProcRoll.rolls(player, skill.getSkillId(), procChance)
                             && com.magmaguy.elitemobs.skills.bonuses.interfaces.ProcCooldownTracker
                                     .tryConsume(player, skill.getSkillId(), procSkill.getInternalCooldownMillis())) {
                         procSkill.onProc(player, this);
-                        skill.incrementProcCount(player);
                         SkillBonus.sendSkillActionBar(player, skill);
                     }
                 }
             }
             case STACKING -> {
                 if (skill instanceof StackingSkill stackingSkill) {
-                    // Special handling for target-tracking stacking skills
-                    if (skill instanceof RangersFocusSkill rf && getEliteMobEntity() != null
-                            && getEliteMobEntity().getLivingEntity() != null) {
-                        rf.setTargetedEnemy(player, getEliteMobEntity().getLivingEntity().getUniqueId());
-                    }
                     // Skills that only stack on particular attack shapes veto the stack themselves
                     if (!stackingSkill.stacksOnHit(this)) break;
                     if (stackingSkill.banksStacksExternally()) {
                         // Stacks are added elsewhere (e.g. a kill listener); only read and display them
-                        skill.incrementProcCount(player);
                         SkillBonus.sendStackingSkillActionBar(player, skill,
                                 stackingSkill.getCurrentStacks(player), stackingSkill.getMaxStacks());
                     } else {
                         stackingSkill.addStack(player);
-                        skill.incrementProcCount(player);
                         int stacks = stackingSkill.getCurrentStacks(player);
                         SkillBonus.sendStackingSkillActionBar(player, skill, stacks, stackingSkill.getMaxStacks());
                     }
@@ -528,7 +589,6 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
                 if (skill instanceof ConditionalSkill conditionalSkill) {
                     if (conditionalSkill.conditionMet(player, this)) {
                         conditionalSkill.onConditionMet(player, this);
-                        skill.incrementProcCount(player);
                         SkillBonus.sendSkillActionBar(player, skill);
                     }
                 }
@@ -539,7 +599,6 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
                     if (!cooldownSkill.isOnCooldown(player)) {
                         if (!cooldownSkill.tryActivate(player, this)) break;
                         if (!cooldownSkill.isOnCooldown(player)) break;
-                        skill.incrementProcCount(player);
                         SkillBonus.sendSkillActionBar(player, skill);
                         // Note: skills that conditionally activate (e.g. VorpalStrike on crits)
                         // gate themselves in tryActivate and start their own cooldown in
@@ -549,24 +608,15 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
             }
             case PASSIVE -> {
                 // Passive side-effect skills (knockback, stun, speed, haste, etc.)
-                if (skill instanceof HeavyBoltsSkill hb && getEliteMobEntity() != null
-                        && getEliteMobEntity().getLivingEntity() != null) {
-                    hb.applyKnockback(player, getEliteMobEntity().getLivingEntity());
-                    skill.incrementProcCount(player);
-                    SkillBonus.sendSkillActionBar(player, skill);
-                }
                 if (skill instanceof StunningForceSkill sf) {
                     sf.onHit(player, this);
-                    skill.incrementProcCount(player);
                 }
                 if (skill instanceof WindRunnerSkill wr) {
                     wr.applySpeedBoost(player);
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
                 if (skill instanceof QuickReloadSkill qr) {
                     qr.applyHaste(player);
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
             }
@@ -590,14 +640,12 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
                     hb.applyKnockback(player, eliteMobEntity.getLivingEntity());
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
-                skill.incrementProcCount(player); // Track activation
                 yield 1.0 + skill.getBonusValue(skillLevel);
             }
             case CONDITIONAL -> {
                 if (skill instanceof ConditionalSkill conditionalSkill) {
                     if (conditionalSkill.conditionMet(player, this)) {
                         conditionalSkill.onConditionMet(player, this);
-                        skill.incrementProcCount(player); // Track activation
                         SkillBonus.sendSkillActionBar(player, skill);
                         yield 1.0 + conditionalSkill.getConditionalBonus(player, skillLevel);
                     }
@@ -616,11 +664,9 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
                     int stacks = stackingSkill.getCurrentStacks(player);
                     if (stackingSkill.banksStacksExternally()) {
                         // Stacks are added elsewhere (e.g. a kill listener); only read and display them
-                        skill.incrementProcCount(player); // Track activation
                         SkillBonus.sendStackingSkillActionBar(player, skill, stacks, stackingSkill.getMaxStacks());
                     } else {
                         stackingSkill.addStack(player); // Add stack for this hit
-                        skill.incrementProcCount(player); // Track activation
                         SkillBonus.sendStackingSkillActionBar(player, skill, stacks + 1, stackingSkill.getMaxStacks());
                     }
                     yield 1.0 + (stacks * stackingSkill.getBonusPerStack(skillLevel));
@@ -628,13 +674,12 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
                 yield 1.0;
             }
             case PROC -> {
-                if (skill instanceof ProcSkill procSkill) {
+                if (skill instanceof ProcSkill procSkill && procSkill.canProc(player, this)) {
                     double procChance = procSkill.getProcChance(skillLevel);
-                    if (ThreadLocalRandom.current().nextDouble() < procChance
+                    if (ProcRoll.rolls(player, skill.getSkillId(), procChance)
                             && com.magmaguy.elitemobs.skills.bonuses.interfaces.ProcCooldownTracker
                                     .tryConsume(player, skill.getSkillId(), procSkill.getInternalCooldownMillis())) {
                         procSkill.onProc(player, this);
-                        skill.incrementProcCount(player); // Track proc
                         SkillBonus.sendSkillActionBar(player, skill);
                         yield 1.0 + skill.getBonusValue(skillLevel);
                     }
@@ -644,13 +689,13 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
             case COOLDOWN -> {
                 if (skill instanceof CooldownSkill cooldownSkill) {
                     if (!cooldownSkill.triggersOnOffensiveHit()) yield 1.0;
+                    if (cooldownSkill.sharesActivation(player, this)) yield 1.0 + skill.getBonusValue(skillLevel);
                     if (!cooldownSkill.isOnCooldown(player)) {
                         // Ask the skill whether it actually fired. Skills with their own gating
                         // condition report false, in which case neither the cooldown nor the
                         // damage bonus is consumed and the condition keeps its meaning.
                         if (!cooldownSkill.tryActivate(player, this)) yield 1.0;
                         cooldownSkill.startCooldown(player, skillLevel);
-                        skill.incrementProcCount(player); // Track activation
                         SkillBonus.sendSkillActionBar(player, skill);
                         yield 1.0 + skill.getBonusValue(skillLevel);
                     }
@@ -661,33 +706,10 @@ public class EliteMobDamagedByPlayerEvent extends EliteDamageEvent {
     }
 
     /**
-     * Determines the weapon skill type based on the player's main hand item.
+     * Determines the weapon skill type of the item behind the player's melee hit (see AttackingWeapon).
      */
     static SkillType getWeaponSkillType(Player player) {
-        ItemStack mainHand = player.getInventory().getItemInMainHand();
-        if (mainHand == null || mainHand.getType() == Material.AIR) return null;
-
-        Material type = mainHand.getType();
-        String typeName = type.name();
-
-        if (typeName.endsWith("_SWORD")) return SkillType.SWORDS;
-        if (typeName.endsWith("_AXE")) return SkillType.AXES;
-        if (type == Material.BOW) return SkillType.BOWS;
-        if (type == Material.CROSSBOW) return SkillType.CROSSBOWS;
-        if (type == Material.TRIDENT) return SkillType.TRIDENTS;
-        if (typeName.endsWith("_HOE")) return SkillType.HOES;
-
-        // Check for maces (1.21+)
-        try {
-            if (type == Material.MACE) return SkillType.MACES;
-        } catch (NoSuchFieldError e) {
-            // MACE doesn't exist pre-1.21
-        }
-
-        // Check for spears (1.21.11+)
-        if (typeName.endsWith("_SPEAR")) return SkillType.SPEARS;
-
-        return null;
+        return WeaponIdentityResolver.progressionSkill(AttackingWeapon.melee(player));
     }
 
 }

@@ -6,9 +6,9 @@ import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.EconomySettingsConfig;
 import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.economy.EconomyHandler;
-import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.items.customenchantments.SoulbindEnchantment;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.skills.bonuses.skills.hoes.HarvesterSkill;
 import com.magmaguy.elitemobs.utils.CustomModelAdder;
 import com.magmaguy.elitemobs.utils.MessageThrottler;
@@ -16,39 +16,24 @@ import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.ItemStackGenerator;
 import com.magmaguy.magmacore.util.Logger;
 import com.magmaguy.magmacore.util.Round;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Display;
-import org.bukkit.entity.EntityType;
-import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityPickupItemEvent;
-import org.bukkit.event.inventory.InventoryPickupItemEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Handles the visual coin shower effect when players defeat elite mobs.
- * On 1.21.4+, uses packet-based FakeItem entities that cannot be picked up by hoppers or other plugins.
- * On older versions, falls back to real Item entities with pickup protection.
+ * Uses packet-based FakeItem entities that cannot be picked up by hoppers or other plugins.
  */
 public class ItemLootShower {
 
-    // For legacy (pre-1.21.4) real item system
-    public static HashMap<UUID, LegacyCoin> coinValues = new HashMap<>();
     // Cached version check result
     private static Boolean useFakeItems = null;
 
@@ -77,10 +62,10 @@ public class ItemLootShower {
                         cancel();
                         return;
                     }
-                    player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(
+                    ActionBarCompositor.show(player, ActionBarCompositor.Source.CRITICAL_WARNING,
                             ItemSettingsConfig.getLevelRangeTooDifferent()
                                     .replace("$playerLevel", ElitePlayerInventory.playerInventories.get(player.getUniqueId()).getFullPlayerTier(false) + "")
-                                    .replace("$bossLevel", (int) mobLevel + "")));
+                                    .replace("$bossLevel", (int) mobLevel + ""));
                 }
             }.runTaskTimer(MetadataHandler.PLUGIN, 0, 1);
             return;
@@ -92,7 +77,6 @@ public class ItemLootShower {
     }
 
     public static void shutdown() {
-        coinValues.clear();
         useFakeItems = null;
     }
 
@@ -180,26 +164,35 @@ public class ItemLootShower {
         }.runTaskTimer(MetadataHandler.PLUGIN, 2, 2);
     }
 
-    private int getCurrencyAmount(double eliteMobTier) {
+    public static int getCurrencyAmount(double eliteMobTier) {
         return (int) (eliteMobTier / 2D * EconomySettingsConfig.getCurrencyShowerMultiplier());
     }
 
-    private void addDirectly(int baseCurrencyAmount) {
+    /**
+     * Credits currency handed straight to a player, with the Harvester coin bonus the dropped-coin path also applies.
+     * Shared by the direct elite-kill shower and direct currency loot entries.
+     *
+     * @return the amount credited after the bonus, for the caller's message
+     */
+    public static int awardCurrencyDirectly(Player player, int baseCurrencyAmount) {
         int currencyAmount = HarvesterSkill.applyEliteCoinBonus(player, baseCurrencyAmount);
         EconomyHandler.addCurrency(player.getUniqueId(), currencyAmount);
+        return currencyAmount;
+    }
+
+    private void addDirectly(int baseCurrencyAmount) {
+        int currencyAmount = awardCurrencyDirectly(player, baseCurrencyAmount);
         player.sendMessage(EconomySettingsConfig.getChatCurrencyShowerMessage()
                 .replace("$currency_name", EconomySettingsConfig.getCurrencyName())
                 .replace("$amount", currencyAmount + ""));
     }
 
     /**
-     * Generate currency item - uses FakeItem on 1.21.4+ or real Item on older versions
+     * Generate currency item. Every bundled NMS adapter (1.21.4+) supports FakeItems.
      */
     private void generateCurrencyItem(Material material, Location location, double value, String colorCode) {
         if (useFakeItems()) {
             generateFakeCurrencyItem(material, location, value, colorCode);
-        } else {
-            generateLegacyCurrencyItem(material, location, value, colorCode);
         }
     }
 
@@ -236,41 +229,6 @@ public class ItemLootShower {
 
         // Start the coin animation
         new FakeCoin(value, player, fakeItem, spawnLocation);
-    }
-
-    /**
-     * Legacy implementation using real Item entities (pre-1.21.4)
-     */
-    private void generateLegacyCurrencyItem(Material material, Location location, double value, String colorCode) {
-        ItemStack currencyItemStack = SoulbindEnchantment.addEnchantment(ItemStackGenerator.generateItemStack(material, "",
-                new ArrayList<>(List.of("EliteMobsCurrencyItem", value + "", ThreadLocalRandom.current().nextDouble() + ""))), player);
-
-        String model = null;
-        try {
-            model = EconomySettingsConfig.getThisConfiguration().getString("lootShowerDataV2." + (int) value);
-        } catch (Exception ex) {
-            Logger.warn("Failed to get coin model for value " + value + " !");
-            ex.printStackTrace();
-        }
-
-        if (model == null) Logger.warn("No model found for value " + value + " !");
-        else setCoinModel(currencyItemStack, model);
-
-        Item currencyItem = location.getWorld().dropItem(location.clone().add(new Vector(0, 1, 0)), currencyItemStack);
-        EntityTracker.registerVisualEffects(currencyItem);
-        currencyItem.setInvulnerable(true);
-
-        currencyItem.setVelocity(new Vector(
-                (ThreadLocalRandom.current().nextDouble() - 0.5) / 2,
-                0.5,
-                (ThreadLocalRandom.current().nextDouble() - 0.5) / 2));
-
-        SoulbindEnchantment.addPhysicalDisplay(currencyItem, this.player);
-
-        currencyItem.setCustomName(ChatColorConverter.convert(colorCode + (int) value + " " + EconomySettingsConfig.getCurrencyName()));
-        currencyItem.setCustomNameVisible(true);
-
-        new LegacyCoin(value, player, currencyItem);
     }
 
     private void dropOne(Location location) {
@@ -351,55 +309,17 @@ public class ItemLootShower {
     }
 
     /**
-     * Event listeners for legacy (pre-1.21.4) real item pickup prevention
-     */
-    public static class ItemLootShowerEvents implements Listener {
-        @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-        public static void onItemPickup(EntityPickupItemEvent event) {
-            // Coins are soulbound so if someone can pick them up they can have it
-            if (!coinValues.containsKey(event.getItem().getUniqueId())) return;
-            event.setCancelled(true);
-            if (!event.getEntity().getType().equals(EntityType.PLAYER)) return;
-
-            LegacyCoin coin = coinValues.get(event.getItem().getUniqueId());
-            if (!coin.pickupable)
-                return;
-
-            coinValues.remove(event.getItem().getUniqueId());
-            double amountIncremented = coin.value;
-            Player player = (Player) event.getEntity();
-            event.getItem().remove();
-            EconomyHandler.addCurrency(player.getUniqueId(), amountIncremented);
-            double runningTotal = MessageThrottler.pushCurrency(player, amountIncremented);
-
-            player.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                    TextComponent.fromLegacyText(
-                            EconomySettingsConfig.getActionBarCurrencyShowerMessage()
-                                    .replace("$currency_name", EconomySettingsConfig.getCurrencyName())
-                                    .replace("$amount", Round.twoDecimalPlaces(runningTotal) + "")));
-        }
-
-        @EventHandler(priority = EventPriority.LOW, ignoreCancelled = true)
-        public static void onItemPickup(InventoryPickupItemEvent event) {
-            if (!coinValues.containsKey(event.getItem().getUniqueId())) return;
-            event.setCancelled(true);
-        }
-    }
-
-    /**
      * Packet-based coin that floats toward the player and awards currency on "pickup".
      * Since this is packet-based, no other plugins or hoppers can interact with it.
      * Used on 1.21.4+
      */
     private class FakeCoin {
-        private final UUID playerUUID;
         private final double value;
         private final FakeItem fakeItem;
         private Location currentLocation;
         private Vector velocity;
 
         public FakeCoin(double value, Player player, FakeItem fakeItem, Location spawnLocation) {
-            this.playerUUID = player.getUniqueId();
             this.value = value;
             this.fakeItem = fakeItem;
             this.currentLocation = spawnLocation.clone();
@@ -411,14 +331,6 @@ public class ItemLootShower {
                     (ThreadLocalRandom.current().nextDouble() - 0.5) * 0.3
             );
 
-            // Remove after 5 minutes if not collected
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    fakeItem.remove();
-                }
-            }.runTaskLater(MetadataHandler.PLUGIN, 20 * 60 * 5);
-
             // Animation task
             new BukkitRunnable() {
                 int counter = 0;
@@ -429,34 +341,39 @@ public class ItemLootShower {
 
                 @Override
                 public void run() {
+                    if (counter >= 20 * 60 * 5 - 1) {
+                        cancel();
+                        fakeItem.remove();
+                        return;
+                    }
                     Player targetPlayer = player.isOnline() ? player : null;
 
                     // Player disconnected or invalid
                     if (targetPlayer == null || !targetPlayer.isValid()) {
-                        fakeItem.remove();
                         cancel();
+                        fakeItem.remove();
                         return;
                     }
 
                     // Different world
                     if (!targetPlayer.getWorld().equals(currentLocation.getWorld())) {
-                        fakeItem.remove();
                         cancel();
+                        fakeItem.remove();
                         return;
                     }
 
                     // Check if close enough to "collect"
                     double distanceSquared = targetPlayer.getLocation().add(0, 1, 0).distanceSquared(currentLocation);
                     if (distanceSquared <= 1.5) {
-                        collectCoin(targetPlayer);
                         cancel();
+                        collectCoin(targetPlayer);
                         return;
                     }
 
                     // Too far away - give up after some time
                     if (counter > 20 * 10 && distanceSquared > 900) {
-                        fakeItem.remove();
                         cancel();
+                        fakeItem.remove();
                         return;
                     }
 
@@ -498,81 +415,10 @@ public class ItemLootShower {
             EconomyHandler.addCurrency(targetPlayer.getUniqueId(), value);
             double runningTotal = MessageThrottler.pushCurrency(targetPlayer, value);
 
-            targetPlayer.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                    TextComponent.fromLegacyText(
-                            EconomySettingsConfig.getActionBarCurrencyShowerMessage()
-                                    .replace("$currency_name", EconomySettingsConfig.getCurrencyName())
-                                    .replace("$amount", Round.twoDecimalPlaces(runningTotal) + "")));
-        }
-    }
-
-    /**
-     * Legacy coin using real Item entities (pre-1.21.4)
-     * Coins are soulbound and protected from hopper/entity pickup via events
-     */
-    private class LegacyCoin {
-        UUID player;
-        UUID item;
-        double value;
-        boolean pickupable;
-
-        public LegacyCoin(double value, Player player, Item item) {
-            this.player = player.getUniqueId();
-            this.value = value;
-            this.item = item.getUniqueId();
-            coinValues.put(item.getUniqueId(), this);
-            pickupable = false;
-            item.setGravity(false);
-
-            // Remove after 5 minutes if not collected
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    if (coinValues.containsKey(item.getUniqueId())) {
-                        if (Bukkit.getEntity(item.getUniqueId()) != null)
-                            Bukkit.getEntity(item.getUniqueId()).remove();
-                        coinValues.remove(item.getUniqueId());
-                    }
-                }
-            }.runTaskLater(MetadataHandler.PLUGIN, 20 * 60 * 5);
-
-            // Animation/attraction task
-            new BukkitRunnable() {
-                int counter = 0;
-
-                @Override
-                public void run() {
-                    if (!item.isValid() ||
-                            !player.isValid() ||
-                            !player.getWorld().equals(item.getWorld()) ||
-                            counter > 20 * 4 ||
-                            item.getLocation().distanceSquared(player.getLocation()) > 900) {
-                        cancel();
-                        pickupable = true;
-                        item.setGravity(true);
-                        return;
-                    }
-
-                    item.setVelocity(player.getLocation().clone().subtract(item.getLocation()).toVector().normalize().multiply(0.2));
-
-                    if (player.getLocation().distanceSquared(item.getLocation()) <= 1) {
-                        item.remove();
-                        EconomyHandler.addCurrency(player.getUniqueId(), value);
-                        double runningTotal = MessageThrottler.pushCurrency(player, value);
-
-                        player.spigot().sendMessage(ChatMessageType.ACTION_BAR,
-                                TextComponent.fromLegacyText(
-                                        EconomySettingsConfig.getActionBarCurrencyShowerMessage()
-                                                .replace("$currency_name", EconomySettingsConfig.getCurrencyName())
-                                                .replace("$amount", Round.twoDecimalPlaces(runningTotal) + "")));
-                        coinValues.remove(item.getUniqueId());
-                        cancel();
-                        return;
-                    }
-
-                    counter++;
-                }
-            }.runTaskTimer(MetadataHandler.PLUGIN, 1, 1);
+            ActionBarCompositor.show(targetPlayer, ActionBarCompositor.Source.ECONOMY,
+                    EconomySettingsConfig.getActionBarCurrencyShowerMessage()
+                            .replace("$currency_name", EconomySettingsConfig.getCurrencyName())
+                            .replace("$amount", Round.twoDecimalPlaces(runningTotal) + ""));
         }
     }
 }

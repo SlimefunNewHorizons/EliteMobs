@@ -2,12 +2,12 @@ package com.magmaguy.elitemobs.dungeons.utility;
 
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.dungeons.EliteMobsWorld;
+import com.magmaguy.elitemobs.dungeons.RetiredWorldRedirect;
 import com.magmaguy.elitemobs.dungeons.WorldDungeonPackage;
 import com.magmaguy.elitemobs.dungeons.WorldPackage;
 import com.magmaguy.elitemobs.mobconstructor.PersistentObjectHandler;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.magmacore.util.Logger;
-import com.magmaguy.magmacore.util.TemporaryWorldManager;
 import lombok.Getter;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
@@ -16,6 +16,9 @@ import org.bukkit.entity.Player;
 import java.util.List;
 
 public class DungeonUtils {
+    static boolean shouldRefuseUnload(boolean hasPlayers, boolean fallbackAvailable, boolean teleportSucceeded) {
+        return hasPlayers && (!fallbackAvailable || !teleportSucceeded);
+    }
     public static Pair getLowestAndHighestLevels(List<CustomBossEntity> customBossEntities) {
         int lowestLevel = 0;
         int highestLevel = 0;
@@ -35,16 +38,19 @@ public class DungeonUtils {
         String worldName = worldPackage.getContentPackagesConfigFields().getWorldName();
         World.Environment environment = worldPackage.getContentPackagesConfigFields().getEnvironment();
         World world = loadWorld(worldName, environment, worldPackage.getContentPackagesConfigFields());
-        if (worldPackage.getContentPackagesConfigFields().getWormholeWorldName() != null)
-            loadWorld(worldPackage.getContentPackagesConfigFields().getWormholeWorldName(), environment, worldPackage.getContentPackagesConfigFields());
-        if (world != null) worldPackage.setInstalled(true);
+        // A failed load leaves the download and its saved enabled setting intact for a retry.
+        worldPackage.setInstalled(world != null);
+        if (world == null) return null;
+        String wormholeWorldName = worldPackage.getContentPackagesConfigFields().getWormholeWorldName();
+        // A blank name means no wormhole world; loading it would resolve to the server folder.
+        if (wormholeWorldName != null && !wormholeWorldName.isBlank())
+            loadWorld(wormholeWorldName, environment, worldPackage.getContentPackagesConfigFields());
         return world;
     }
 
     public static World loadWorld(String worldName, World.Environment environment, ContentPackagesConfigFields contentPackagesConfigFields) {
-        World world = TemporaryWorldManager.loadVoidTemporaryWorld(worldName, environment);
+        World world = EliteMobsWorld.loadWorld(worldName, environment, contentPackagesConfigFields);
         if (world != null) {
-            EliteMobsWorld.create(world.getUID(), contentPackagesConfigFields);
             //Persistent objects that were parsed while this world was unloaded are filed under its name and are only
             //drained by WorldLoadEvent. TemporaryWorldManager returns an already-loaded world without firing that
             //event, which leaves the handlers stranded, so drain explicitly. The drain is idempotent: handlers that
@@ -59,13 +65,19 @@ public class DungeonUtils {
         World wormholeWorld = worldPackage instanceof WorldDungeonPackage worldDungeonPackage
                 ? worldDungeonPackage.getWormholeWorld()
                 : null;
+        // Never move players out of, or unload, the default world or a world any package still uses.
+        List<World> retiredWorlds = worldPackage instanceof WorldDungeonPackage worldDungeonPackage
+                ? worldDungeonPackage.getRetiredWorlds().stream()
+                        .filter(world -> !RetiredWorldRedirect.isInUse(world.getName())).toList()
+                : List.of();
 
         World fallbackWorld = Bukkit.getWorlds().stream()
-                .filter(world -> world != packageWorld && world != wormholeWorld)
+                .filter(world -> world != packageWorld && world != wormholeWorld && !retiredWorlds.contains(world))
                 .findFirst()
                 .orElse(null);
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (player.getWorld() != packageWorld && player.getWorld() != wormholeWorld) continue;
+            if (player.getWorld() != packageWorld && player.getWorld() != wormholeWorld
+                    && !retiredWorlds.contains(player.getWorld())) continue;
             if (fallbackWorld == null || !player.teleport(fallbackWorld.getSpawnLocation())) {
                 Logger.warn("Could not move " + player.getName() + " out of dungeon world " +
                         player.getWorld().getName() + "; refusing to unload it.");
@@ -73,9 +85,12 @@ public class DungeonUtils {
             }
         }
 
-        if (!unloadRegisteredWorld(packageWorld, worldPackage.getContentPackagesConfigFields())) return false;
-        return wormholeWorld == packageWorld ||
-                unloadRegisteredWorld(wormholeWorld, worldPackage.getContentPackagesConfigFields());
+        // The package world goes last, so a refused unload leaves it loaded and the package installed.
+        for (World retiredWorld : retiredWorlds)
+            if (!unloadRegisteredWorld(retiredWorld, worldPackage.getContentPackagesConfigFields())) return false;
+        if (wormholeWorld != packageWorld &&
+                !unloadRegisteredWorld(wormholeWorld, worldPackage.getContentPackagesConfigFields())) return false;
+        return unloadRegisteredWorld(packageWorld, worldPackage.getContentPackagesConfigFields());
     }
 
     private static boolean unloadRegisteredWorld(World world,
@@ -83,7 +98,8 @@ public class DungeonUtils {
         if (world == null) return true;
 
         EliteMobsWorld.destroy(world.getUID());
-        if (Bukkit.unloadWorld(world, false)) return true;
+        // Already unloaded by an earlier, partly failed uninstall: count it as done so a retry can finish.
+        if (Bukkit.getWorld(world.getUID()) == null || Bukkit.unloadWorld(world, false)) return true;
 
         // Keep protection state accurate when Bukkit refuses the unload.
         EliteMobsWorld.create(world.getUID(), contentPackagesConfigFields);

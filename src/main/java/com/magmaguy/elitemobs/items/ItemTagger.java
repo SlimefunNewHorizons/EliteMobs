@@ -1,10 +1,11 @@
 package com.magmaguy.elitemobs.items;
 
+import org.bukkit.Material;
+
 import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.ItemSettingsConfig;
 import com.magmaguy.elitemobs.config.enchantments.EnchantmentsConfig;
 import com.magmaguy.elitemobs.config.enchantments.EnchantmentsConfigFields;
-import com.magmaguy.elitemobs.items.customenchantments.CustomEnchantment;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffect;
 import com.magmaguy.elitemobs.items.potioneffects.ElitePotionEffectContainer;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
@@ -17,6 +18,7 @@ import org.bukkit.entity.*;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.tags.ItemTagType;
+import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 
 import javax.annotation.Nullable;
@@ -32,20 +34,26 @@ public class ItemTagger {
     private static final NamespacedKey ELITE_DEFENSE = new NamespacedKey(MetadataHandler.PLUGIN, "eliteDefense");
     @Getter
     private static final NamespacedKey ELITE_LEVEL = new NamespacedKey(MetadataHandler.PLUGIN, "eliteLevel");
+    private static final NamespacedKey CUSTOM_ITEM_ID =
+            new NamespacedKey(MetadataHandler.PLUGIN, "custom_item_id");
 
     // Arrow combat data — stored at launch time for accurate ranged damage calculation
     private static final NamespacedKey ARROW_WEAPON_LEVEL = new NamespacedKey(MetadataHandler.PLUGIN, "arrowWeaponLevel");
+    private static final NamespacedKey ARROW_WEAPON_MATERIAL = new NamespacedKey(MetadataHandler.PLUGIN, "arrowWeaponMaterial");
     private static final NamespacedKey ARROW_SKILL_TYPE = new NamespacedKey(MetadataHandler.PLUGIN, "arrowSkillType");
     private static final NamespacedKey ARROW_SKILL_LEVEL = new NamespacedKey(MetadataHandler.PLUGIN, "arrowSkillLevel");
     private static final NamespacedKey ARROW_DAMAGE_MULTIPLIER = new NamespacedKey(MetadataHandler.PLUGIN, "arrowDamageMultiplier");
     private static final NamespacedKey ARROW_LAUNCH_VELOCITY = new NamespacedKey(MetadataHandler.PLUGIN, "arrowLaunchVelocity");
+    private static final NamespacedKey ARROW_CRITICAL = new NamespacedKey(MetadataHandler.PLUGIN, "arrowCritical");
+    private static final NamespacedKey ARROW_LOUD_STRIKES = new NamespacedKey(MetadataHandler.PLUGIN, "arrowLoudStrikes");
+    private static final NamespacedKey ARROW_SECONDARY = new NamespacedKey(MetadataHandler.PLUGIN, "arrowSecondary");
+    private static final NamespacedKey ARROW_DRAW_MILLIS = new NamespacedKey(MetadataHandler.PLUGIN, "arrowDrawMillis");
 
     public static String itemValue = "ItemValue";
 
     public static NamespacedKey onHitPotionEffectKey = new NamespacedKey(MetadataHandler.PLUGIN, "onHitPotionEffect");
     public static NamespacedKey continuousPotionEffectKey = new NamespacedKey(MetadataHandler.PLUGIN, "continuousPotionEffect");
     public static NamespacedKey itemSource = new NamespacedKey(MetadataHandler.PLUGIN, "itemSource");
-    public static NamespacedKey enchantmentCount = new NamespacedKey(MetadataHandler.PLUGIN, "enchantmentCount");
 
     public static void registerEliteItem(ItemMeta itemMeta) {
         itemMeta.getPersistentDataContainer().set(eliteMobsItemNamespacedKey, PersistentDataType.BYTE, (byte) 1);
@@ -60,6 +68,21 @@ public class ItemTagger {
         return;
     }
 
+    /**
+     * Stores the stable content identity independently from the historical filename-as-key tag.
+     * Runtime systems should use this value when distinct custom items share one vanilla material.
+     */
+    public static void registerCustomItemId(ItemMeta itemMeta, String itemId) {
+        if (itemMeta == null || itemId == null || itemId.isBlank()) return;
+        itemMeta.getPersistentDataContainer().set(CUSTOM_ITEM_ID, PersistentDataType.STRING, itemId);
+    }
+
+    @Nullable
+    public static String getCustomItemId(@Nullable ItemStack itemStack) {
+        if (itemStack == null || !itemStack.hasItemMeta()) return null;
+        return itemStack.getItemMeta().getPersistentDataContainer()
+                .get(CUSTOM_ITEM_ID, PersistentDataType.STRING);
+    }
 
     /**
      * Used to register custom lore as a string to the item. This is necessary for the lore updater as it redraws the custom
@@ -96,9 +119,19 @@ public class ItemTagger {
     public static boolean isEliteItem(ItemStack itemStack) {
         if (itemStack == null) return false;
         if (!itemStack.hasItemMeta()) return false;
-        if (itemStack.getItemMeta().getCustomTagContainer().hasCustomTag(eliteMobsItemNamespacedKey, ItemTagType.BYTE))
+        return isEliteItem(itemStack, itemStack.getItemMeta());
+    }
+
+    /**
+     * Same as {@link #isEliteItem(ItemStack)} for a caller that already holds the item's meta, which saves another
+     * copy of it ({@link ItemStack#getItemMeta()} copies on every call).
+     */
+    public static boolean isEliteItem(ItemStack itemStack, @Nullable ItemMeta itemMeta) {
+        if (itemStack == null) return false;
+        if (!itemStack.hasItemMeta() || itemMeta == null) return false;
+        if (itemMeta.getCustomTagContainer().hasCustomTag(eliteMobsItemNamespacedKey, ItemTagType.BYTE))
             return true;
-        return itemStack.getItemMeta().getPersistentDataContainer().has(eliteMobsItemNamespacedKey, PersistentDataType.BYTE);
+        return itemMeta.getPersistentDataContainer().has(eliteMobsItemNamespacedKey, PersistentDataType.BYTE);
     }
 
     /**
@@ -124,26 +157,6 @@ public class ItemTagger {
         itemMeta.getPersistentDataContainer().set(enchantmentKey, PersistentDataType.INTEGER, enchantmentLevel);
     }
 
-    public static void registerCustomEnchantments(ItemMeta itemMeta, HashMap<String, Integer> customEnchantments) {
-        for (String subString : customEnchantments.keySet())
-            registerCustomEnchantment(itemMeta, subString, customEnchantments.get(subString));
-    }
-
-    /**
-     * For custom enchantments
-     *
-     * @param itemMeta
-     * @param enchantmentKey
-     * @param enchantmentLevel
-     */
-    public static void registerCustomEnchantment(ItemMeta itemMeta, String enchantmentKey, int enchantmentLevel) {
-        itemMeta.getPersistentDataContainer().set(new NamespacedKey(MetadataHandler.PLUGIN, enchantmentKey), PersistentDataType.INTEGER, enchantmentLevel);
-    }
-
-    public static void registerCustomEnchantment(ItemMeta itemMeta, String enchantmentKey, String uuid) {
-        itemMeta.getPersistentDataContainer().set(new NamespacedKey(MetadataHandler.PLUGIN, enchantmentKey), PersistentDataType.STRING, uuid);
-    }
-
     public static int getEnchantment(ItemMeta itemMeta, String enchantmentKey) {
         return getEnchantment(itemMeta, new NamespacedKey(MetadataHandler.PLUGIN, enchantmentKey));
     }
@@ -158,38 +171,24 @@ public class ItemTagger {
     public static int getEnchantment(ItemMeta itemMeta, NamespacedKey enchantmentKey) {
         if (itemMeta == null)
             return 0;
-        Integer level = itemMeta.getPersistentDataContainer().get(enchantmentKey, PersistentDataType.INTEGER);
+        if (enchantmentKey.getNamespace().equals("elitemobs") && EliteEnchantmentCatalog.ownsFilename(enchantmentKey.getKey()))
+            return com.magmaguy.magmacore.enchantments.EnchantmentItems.inspectCustom(itemMeta).getOrDefault(enchantmentKey.toString(), 0);
+        Integer level = getWholeNumber(itemMeta.getPersistentDataContainer(), enchantmentKey);
         if (level == null) {
             Enchantment enchantment = Enchantment.getByKey(enchantmentKey);
             if (enchantment != null)
-                return itemMeta.getEnchantLevel(enchantment);
+                return itemMeta instanceof org.bukkit.inventory.meta.EnchantmentStorageMeta book
+                        ? book.getStoredEnchantLevel(enchantment) : itemMeta.getEnchantLevel(enchantment);
             else
                 return 0;
         } else
             return level;
     }
 
-    public static boolean hasEnchantment(ItemMeta itemMeta, NamespacedKey enchantmentKey) {
-        if (!itemMeta.hasLore()) //early performance tweak
-            return false;
-        if (itemMeta.getCustomTagContainer().hasCustomTag(enchantmentKey, ItemTagType.INTEGER))
-            return true;
-        return itemMeta.getPersistentDataContainer().has(enchantmentKey, PersistentDataType.INTEGER);
-    }
-
     public static boolean hasKey(ItemStack itemStack, String key) {
         if (itemStack == null) return false;
         if (!itemStack.hasItemMeta()) return false;
         return Objects.requireNonNull(itemStack.getItemMeta()).getPersistentDataContainer().has(new NamespacedKey(MetadataHandler.PLUGIN, key), PersistentDataType.STRING);
-    }
-
-    public static boolean hasEnchantment(ItemMeta itemMeta, String keyString) {
-        NamespacedKey enchantmentKey = new NamespacedKey(MetadataHandler.PLUGIN, keyString);
-        if (!itemMeta.hasLore()) //early performance tweak
-            return false;
-        if (itemMeta.getCustomTagContainer().hasCustomTag(enchantmentKey, ItemTagType.INTEGER))
-            return true;
-        return itemMeta.getPersistentDataContainer().has(enchantmentKey, PersistentDataType.INTEGER);
     }
 
     public static ArrayList<ElitePotionEffect> getPotionEffects(ItemMeta itemMeta, NamespacedKey namespacedKey) {
@@ -234,12 +233,9 @@ public class ItemTagger {
     }
 
     public static double getEliteDamageAttribute(@Nullable ItemStack itemStack) {
-        double value = 0;
-        if (itemStack != null &&
-                itemStack.getItemMeta() != null &&
-                itemStack.getItemMeta().getPersistentDataContainer().get(ELITE_DAMAGE, PersistentDataType.DOUBLE) != null)
-            return itemStack.getItemMeta().getPersistentDataContainer().get(ELITE_DAMAGE, PersistentDataType.DOUBLE);
-        return value;
+        if (itemStack == null || itemStack.getItemMeta() == null) return 0;
+        Double value = getDecimalNumber(itemStack.getItemMeta().getPersistentDataContainer(), ELITE_DAMAGE);
+        return value == null ? 0 : value;
     }
 
     public static double getEliteDamageAttribute(@Nullable Projectile projectile) {
@@ -272,6 +268,69 @@ public class ItemTagger {
 
     // ==================== ARROW COMBAT DATA ====================
 
+    public static boolean isSecondaryArrow(Projectile projectile) {
+        return projectile.getPersistentDataContainer().has(ARROW_SECONDARY, PersistentDataType.BYTE);
+    }
+
+    public static void setArrowDrawMillis(Projectile projectile, long millis) {
+        projectile.getPersistentDataContainer().set(ARROW_DRAW_MILLIS, PersistentDataType.LONG, Math.max(0L, millis));
+    }
+
+    public static long getArrowDrawMillis(Projectile projectile) {
+        return projectile.getPersistentDataContainer().getOrDefault(ARROW_DRAW_MILLIS, PersistentDataType.LONG, 0L);
+    }
+
+    /** Captures only this plugin's attack data, before delayed child arrows are published. */
+    public static ArrowCombatSnapshot snapshotArrowCombat(Projectile projectile) {
+        PersistentDataContainer data = projectile.getPersistentDataContainer();
+        return new ArrowCombatSnapshot(
+                data.get(ELITE_DAMAGE, PersistentDataType.DOUBLE),
+                data.get(ARROW_WEAPON_LEVEL, PersistentDataType.DOUBLE),
+                data.get(ARROW_WEAPON_MATERIAL, PersistentDataType.STRING),
+                data.get(ARROW_SKILL_TYPE, PersistentDataType.STRING),
+                data.get(ARROW_SKILL_LEVEL, PersistentDataType.INTEGER),
+                data.get(ARROW_CRITICAL, PersistentDataType.BYTE),
+                data.get(ARROW_LOUD_STRIKES, PersistentDataType.DOUBLE),
+                projectile instanceof org.bukkit.entity.AbstractArrow arrow ? arrow.getDamage() : null);
+    }
+
+    public record ArrowCombatSnapshot(Double eliteDamage, Double weaponLevel, String weaponMaterial,
+                                      String skillType, Integer skillLevel, Byte critical, Double loudStrikes,
+                                      Double nativeDamage) {
+        public void applyToSecondary(Projectile projectile, double damageMultiplier) {
+            clearArrowCombatData(projectile);
+            PersistentDataContainer data = projectile.getPersistentDataContainer();
+            if (eliteDamage != null) data.set(ELITE_DAMAGE, PersistentDataType.DOUBLE, eliteDamage);
+            if (weaponLevel != null) data.set(ARROW_WEAPON_LEVEL, PersistentDataType.DOUBLE, weaponLevel);
+            if (weaponMaterial != null) data.set(ARROW_WEAPON_MATERIAL, PersistentDataType.STRING, weaponMaterial);
+            if (skillType != null) data.set(ARROW_SKILL_TYPE, PersistentDataType.STRING, skillType);
+            if (skillLevel != null) data.set(ARROW_SKILL_LEVEL, PersistentDataType.INTEGER, skillLevel);
+            if (critical != null) data.set(ARROW_CRITICAL, PersistentDataType.BYTE, critical);
+            if (loudStrikes != null) data.set(ARROW_LOUD_STRIKES, PersistentDataType.DOUBLE, loudStrikes);
+            if (nativeDamage != null && projectile instanceof org.bukkit.entity.AbstractArrow arrow)
+                arrow.setDamage(nativeDamage);
+            data.set(ARROW_SECONDARY, PersistentDataType.BYTE, (byte) 1);
+            setArrowDamageMultiplier(projectile, damageMultiplier);
+            setArrowLaunchVelocity(projectile, projectile.getVelocity().length());
+        }
+    }
+
+    public static void setArrowWeaponMaterial(Projectile projectile, ItemStack weapon) {
+        if (weapon == null || weapon.getType().isAir()) projectile.getPersistentDataContainer().remove(ARROW_WEAPON_MATERIAL);
+        else projectile.getPersistentDataContainer().set(ARROW_WEAPON_MATERIAL, PersistentDataType.STRING, weapon.getType().name());
+    }
+
+    @Nullable
+    public static Material getArrowWeaponMaterial(Projectile projectile) {
+        String material = projectile.getPersistentDataContainer().get(ARROW_WEAPON_MATERIAL, PersistentDataType.STRING);
+        if (material == null) return null;
+        try {
+            return Material.valueOf(material);
+        } catch (IllegalArgumentException unknownMaterial) {
+            return null;
+        }
+    }
+
     public static void setArrowWeaponLevel(@Nullable Projectile projectile, double level) {
         if (projectile == null) return;
         projectile.getPersistentDataContainer().set(ARROW_WEAPON_LEVEL, PersistentDataType.DOUBLE, level);
@@ -281,6 +340,25 @@ public class ItemTagger {
         if (projectile == null) return -1;
         Double val = projectile.getPersistentDataContainer().get(ARROW_WEAPON_LEVEL, PersistentDataType.DOUBLE);
         return val != null ? val : -1;
+    }
+
+    public static void setArrowEnchantmentCombat(Projectile projectile, boolean critical, double loudStrikes) {
+        if (!Double.isFinite(loudStrikes) || loudStrikes < 0) throw new IllegalArgumentException("Invalid projectile threat");
+        projectile.getPersistentDataContainer().set(ARROW_CRITICAL, PersistentDataType.BYTE, (byte) (critical ? 1 : 0));
+        projectile.getPersistentDataContainer().set(ARROW_LOUD_STRIKES, PersistentDataType.DOUBLE, loudStrikes);
+    }
+
+    public static boolean hasArrowEnchantmentCombat(Projectile projectile) {
+        return projectile.getPersistentDataContainer().has(ARROW_CRITICAL, PersistentDataType.BYTE);
+    }
+
+    public static boolean getArrowCritical(Projectile projectile) {
+        return Byte.valueOf((byte) 1).equals(projectile.getPersistentDataContainer().get(ARROW_CRITICAL, PersistentDataType.BYTE));
+    }
+
+    public static double getArrowLoudStrikes(Projectile projectile) {
+        Double value = projectile.getPersistentDataContainer().get(ARROW_LOUD_STRIKES, PersistentDataType.DOUBLE);
+        return value != null && Double.isFinite(value) && value >= 0 ? value : 0;
     }
 
     public static void setArrowSkillType(@Nullable Projectile projectile, String skillType) {
@@ -350,17 +428,33 @@ public class ItemTagger {
         return val != null ? val : -1;
     }
 
+    /** Clears launch-time weapon identity from a projectile owned by another combat system. */
+    public static void clearArrowCombatData(@Nullable Projectile projectile) {
+        if (projectile == null) return;
+        PersistentDataContainer data = projectile.getPersistentDataContainer();
+        data.remove(ELITE_DAMAGE);
+        data.remove(ARROW_WEAPON_LEVEL);
+        data.remove(ARROW_SKILL_TYPE);
+        data.remove(ARROW_SKILL_LEVEL);
+        data.remove(ARROW_DAMAGE_MULTIPLIER);
+        data.remove(ARROW_LAUNCH_VELOCITY);
+        data.remove(ARROW_WEAPON_MATERIAL);
+        data.remove(ARROW_CRITICAL);
+        data.remove(ARROW_LOUD_STRIKES);
+        data.remove(ARROW_SECONDARY);
+        data.remove(ARROW_DRAW_MILLIS);
+    }
+
     public static double getEliteDefenseAttribute(@Nullable ItemStack itemStack) {
         if (itemStack == null) return 0D;
-        if (itemStack.getItemMeta() == null) return 0D;
-        try {
-            Double value = itemStack.getItemMeta().getPersistentDataContainer().get(ELITE_DEFENSE, PersistentDataType.DOUBLE);
-            return value != null ? value : 0D;
-        } catch (IllegalArgumentException e) {
-            // Legacy items may have stored this as Float
-            Float value = itemStack.getItemMeta().getPersistentDataContainer().get(ELITE_DEFENSE, PersistentDataType.FLOAT);
-            return value != null ? value.doubleValue() : 0D;
-        }
+        return getEliteDefenseAttribute(itemStack.getItemMeta());
+    }
+
+    /** Same as {@link #getEliteDefenseAttribute(ItemStack)} for a meta the caller already read from the item. */
+    public static double getEliteDefenseAttribute(@Nullable ItemMeta itemMeta) {
+        if (itemMeta == null) return 0D;
+        Double value = getDecimalNumber(itemMeta.getPersistentDataContainer(), ELITE_DEFENSE);
+        return value != null ? value : 0D;
     }
 
     public static void setEliteDefenseAttribute(@Nullable ItemStack itemStack, double defenseValue) {
@@ -373,8 +467,36 @@ public class ItemTagger {
     public static int getStoredItemLevel(@Nullable ItemStack itemStack) {
         if (itemStack == null) return -1;
         if (itemStack.getItemMeta() == null) return -1;
-        Integer level = itemStack.getItemMeta().getPersistentDataContainer().get(ELITE_LEVEL, PersistentDataType.INTEGER);
+        Integer level = getWholeNumber(itemStack.getItemMeta().getPersistentDataContainer(), ELITE_LEVEL);
         return level == null ? -1 : level;
+    }
+
+    /**
+     * Reads a whole-number tag whatever integral type it was stored as. Some older items carry these keys as a
+     * byte or short, and Paper throws instead of returning null when a typed INTEGER read finds another type.
+     * That exception used to abort the whole equipment scan and strip every equipment effect from the player.
+     */
+    @Nullable
+    private static Integer getWholeNumber(PersistentDataContainer container, NamespacedKey key) {
+        if (container.has(key, PersistentDataType.INTEGER)) return container.get(key, PersistentDataType.INTEGER);
+        if (container.has(key, PersistentDataType.BYTE)) return (int) container.get(key, PersistentDataType.BYTE);
+        if (container.has(key, PersistentDataType.SHORT)) return (int) container.get(key, PersistentDataType.SHORT);
+        if (container.has(key, PersistentDataType.LONG))
+            return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, container.get(key, PersistentDataType.LONG)));
+        return null;
+    }
+
+    /**
+     * Reads a numeric tag whatever number type it was stored as. Older items can carry eliteDamage or eliteDefense
+     * as a float or a whole number, and Paper throws instead of returning null when a typed DOUBLE read finds another
+     * type. For eliteDamage that threw on join and kept the player's equipment from ever being cached.
+     */
+    @Nullable
+    private static Double getDecimalNumber(PersistentDataContainer container, NamespacedKey key) {
+        if (container.has(key, PersistentDataType.DOUBLE)) return container.get(key, PersistentDataType.DOUBLE);
+        if (container.has(key, PersistentDataType.FLOAT)) return container.get(key, PersistentDataType.FLOAT).doubleValue();
+        Integer whole = getWholeNumber(container, key);
+        return whole == null ? null : whole.doubleValue();
     }
 
     public static void setItemLevel(@Nullable ItemStack itemStack, int level) {
@@ -382,17 +504,6 @@ public class ItemTagger {
         ItemMeta itemMeta = itemStack.getItemMeta();
         itemMeta.getPersistentDataContainer().set(ELITE_LEVEL, PersistentDataType.INTEGER, level);
         itemStack.setItemMeta(itemMeta);
-    }
-
-    public static void registerEnchantmentCount(@Nullable ItemMeta itemMeta, int count) {
-        if (itemMeta == null) return;
-        itemMeta.getPersistentDataContainer().set(enchantmentCount, PersistentDataType.INTEGER, count);
-    }
-
-    public static int getEnchantmentCount(@Nullable ItemStack itemStack) {
-        if (itemStack == null || itemStack.getItemMeta() == null) return 0;
-        Integer value = itemStack.getItemMeta().getPersistentDataContainer().get(enchantmentCount, PersistentDataType.INTEGER);
-        return value == null ? 0 : value;
     }
 
     public static HashMap<NamespacedKey, Integer> getItemEnchantments(@Nullable ItemStack itemStack) {
@@ -404,11 +515,9 @@ public class ItemTagger {
             if (enchantmentLevel > 0)
                 itemEnchantmentFilenames.put(enchantment.getKey(), enchantmentLevel);
         }
-        for (CustomEnchantment customEnchantment : CustomEnchantment.getCustomEnchantmentMap().values()) {
-            int enchantmentLevel = getEnchantment(itemMeta, customEnchantment.getKey());
-            if (enchantmentLevel > 0)
-                itemEnchantmentFilenames.put(new NamespacedKey(MetadataHandler.PLUGIN, customEnchantment.getKey()), enchantmentLevel);
-        }
+
+        com.magmaguy.magmacore.enchantments.EnchantmentItems.inspectCustom(itemMeta).forEach((id, level) ->
+                itemEnchantmentFilenames.put(Objects.requireNonNull(NamespacedKey.fromString(id)), level));
         return itemEnchantmentFilenames;
     }
 
@@ -419,19 +528,15 @@ public class ItemTagger {
         for (Enchantment enchantment : Enchantment.values()) {
             int enchantmentLevel = getEnchantment(itemMeta, enchantment.getKey());
             if (enchantmentLevel > 0) {
-                EnchantmentsConfigFields enchantmentsConfigFields = EnchantmentsConfig.getEnchantment(enchantment.getName().toLowerCase(Locale.ROOT) + ".yml");
+                EnchantmentsConfigFields enchantmentsConfigFields = EnchantmentsConfig.getEnchantment(enchantment);
                 if (enchantmentsConfigFields == null) {
-                    Logger.warn("Failed to get configuration file for enchantment called " + enchantment.getName().toLowerCase(Locale.ROOT) + ".yml");
+                    Logger.warn("Failed to get configuration file for enchantment called " + enchantment.getKey().getKey().toLowerCase(Locale.ROOT) + ".yml");
                     continue;
                 }
                 itemEnchantmentFilenames.put(enchantmentsConfigFields, enchantmentLevel);
             }
         }
-        for (CustomEnchantment customEnchantment : CustomEnchantment.getCustomEnchantmentMap().values()) {
-            int enchantmentLevel = getEnchantment(itemMeta, customEnchantment.getKey());
-            if (enchantmentLevel > 0)
-                itemEnchantmentFilenames.put(customEnchantment.getEnchantmentsConfigFields(), enchantmentLevel);
-        }
+
         return itemEnchantmentFilenames;
     }
 }

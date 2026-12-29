@@ -7,7 +7,6 @@ import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.CooldownSkill;
-import com.magmaguy.elitemobs.testing.CombatSimulator;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.entity.LivingEntity;
@@ -27,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LeviathanWrathSkill extends SkillBonus implements CooldownSkill {
 
     public static final String SKILL_ID = "tridents_leviathan_wrath";
-    private static final long BASE_COOLDOWN = 30; // 30 seconds
+    private static final double BASE_COOLDOWN = 60; // seconds, 0.5% shorter per skill level, never below half
     private static final double AOE_RADIUS = 6.0;
     private static final double BASE_DAMAGE_MULTIPLIER = 3.0;
 
@@ -44,10 +43,7 @@ public class LeviathanWrathSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public long getCooldownSeconds(int skillLevel) {
-        if (configFields != null && configFields.getCooldownSeconds() > 0)
-            return Math.max(1L, Math.round(configFields.calculateCooldown(skillLevel)));
-        // Cooldown reduces by 0.2s per level, 20s at level 50, minimum 15 seconds
-        return Math.max(15, BASE_COOLDOWN - (skillLevel / 5));
+        return scaledCooldown(BASE_COOLDOWN, skillLevel);
     }
 
     @Override
@@ -99,15 +95,13 @@ public class LeviathanWrathSkill extends SkillBonus implements CooldownSkill {
         target.getWorld().spawnParticle(Particle.SPLASH, target.getLocation(), 200, 3, 2, 3, 0.5);
         target.getWorld().playSound(target.getLocation(), Sound.ENTITY_ELDER_GUARDIAN_CURSE, 1.0f, 0.5f);
 
-        // Strike lightning at multiple points (suppress during testing to avoid entity spam)
-        if (!CombatSimulator.isTestingActive()) {
-            for (int i = 0; i < 3; i++) {
-                target.getWorld().strikeLightningEffect(target.getLocation().add(
-                        (Math.random() - 0.5) * AOE_RADIUS,
-                        0,
-                        (Math.random() - 0.5) * AOE_RADIUS
-                ));
-            }
+        // Strike lightning at multiple points
+        for (int i = 0; i < 3; i++) {
+            target.getWorld().strikeLightningEffect(target.getLocation().add(
+                    (Math.random() - 0.5) * AOE_RADIUS,
+                    0,
+                    (Math.random() - 0.5) * AOE_RADIUS
+            ));
         }
 
         // Massive damage to all nearby enemies
@@ -120,9 +114,8 @@ public class LeviathanWrathSkill extends SkillBonus implements CooldownSkill {
     }
 
     private double calculateDamageMultiplier(int skillLevel) {
-        // Power budget: a 20s cooldown at level 50 is a 1-in-20 trigger, which earns a 5.0x
-        // payload (E = 0.05 * 4.00 = 0.20). Hardcoded rather than read from config so every
-        // server runs the same numbers while the rebalance is being validated.
+        // 3.0x plus 0.04x per skill level (5.0x at level 50), on a 60 second cooldown that is
+        // 0.5% shorter per level (45 seconds at level 50).
         return scaled(BASE_DAMAGE_MULTIPLIER, 0.04, skillLevel);
     }
 

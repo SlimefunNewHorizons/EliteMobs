@@ -2,15 +2,17 @@ package com.magmaguy.elitemobs.dungeons;
 
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.dungeons.utility.DungeonUtils;
-import com.magmaguy.elitemobs.entitytracker.EntityTracker;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.RegionalBossEntity;
-import com.magmaguy.elitemobs.npcs.NPCEntity;
-import com.magmaguy.elitemobs.treasurechest.TreasureChest;
+import com.magmaguy.magmacore.util.Logger;
 import com.magmaguy.magmacore.util.WorldFolderResolver;
 import lombok.Getter;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * This class is specifically for world-based dungeons
@@ -18,8 +20,12 @@ import org.bukkit.entity.Player;
 public class WorldDungeonPackage extends WorldPackage implements Dungeon {
     private int lowestLevel;
     private int highestLevel;
+    // No initializers on these two: the EMPackage constructor runs baseInitialization before this class's
+    // initializers, and an initializer would then discard the worlds it loaded.
     @Getter
-    private World wormholeWorld = null;
+    private World wormholeWorld;
+    @Getter
+    private List<World> retiredWorlds;
 
     public WorldDungeonPackage(ContentPackagesConfigFields contentPackagesConfigFields) {
         super(contentPackagesConfigFields);
@@ -28,12 +34,43 @@ public class WorldDungeonPackage extends WorldPackage implements Dungeon {
     @Override
     public void baseInitialization() {
         super.baseInitialization();
-        initializeWormholeWorld();
+        if (isInstalled) initializeWormholeWorld();
+        initializeRetiredWorlds();
+    }
+
+    private void initializeRetiredWorlds() {
+        retiredWorlds = new ArrayList<>();
+        List<String> retiredWorldNames = contentPackagesConfigFields.getRetiredWorldNames();
+        // Without an installed package there is nowhere to send players, so the server's own fallback places them.
+        if (retiredWorldNames == null || !isInstalled) return;
+        for (String retiredWorldName : retiredWorldNames) {
+            // A blank name resolves to the server folder itself, which folderExists reports as present.
+            if (retiredWorldName == null || retiredWorldName.isBlank()) continue;
+            if (Bukkit.getWorld(retiredWorldName) == null && !WorldFolderResolver.folderExists(retiredWorldName)) continue;
+            if (RetiredWorldRedirect.isInUse(retiredWorldName)) {
+                Logger.warn("Retired world " + retiredWorldName + " of package " + contentPackagesConfigFields.getFilename()
+                        + " was not loaded: it is the default world or still used by a package.");
+                continue;
+            }
+            Location teleportLocation = contentPackagesConfigFields.getTeleportLocation();
+            if (teleportLocation == null || !teleportLocation.isWorldLoaded()) {
+                Logger.warn("Retired world " + retiredWorldName + " was not loaded: package "
+                        + contentPackagesConfigFields.getFilename() + " has no loaded teleportLocation to send players to.");
+                continue;
+            }
+            World retiredWorld = DungeonUtils.loadWorld(retiredWorldName, contentPackagesConfigFields.getEnvironment(),
+                    contentPackagesConfigFields);
+            // Names differing only in case resolve to the same world.
+            if (retiredWorld == null || retiredWorlds.contains(retiredWorld)) continue;
+            retiredWorlds.add(retiredWorld);
+            RetiredWorldRedirect.register(retiredWorld, contentPackagesConfigFields);
+        }
     }
 
     private void initializeWormholeWorld() {
+        // A blank name would resolve to the server folder itself.
         if (contentPackagesConfigFields.getWormholeWorldName() != null &&
-                !contentPackagesConfigFields.getWormholeWorldName().isEmpty()) {
+                !contentPackagesConfigFields.getWormholeWorldName().isBlank()) {
             // Check if the wormhole world file exists before attempting to load it
             String wormholeWorldName = contentPackagesConfigFields.getWormholeWorldName();
             // Picks up the wormhole world at either legacy or Paper-26.1+ modern layout.
@@ -48,12 +85,20 @@ public class WorldDungeonPackage extends WorldPackage implements Dungeon {
     }
 
     @Override
+    public void doInstall(Player player) {
+        super.doInstall(player);
+        if (!isInstalled) return;
+        // WorldPackage.doInstall loads these worlds, but only baseInitialization records them,
+        // and an earlier uninstall in this session cleared both.
+        initializeWormholeWorld();
+        initializeRetiredWorlds();
+    }
+
+    @Override
     public void initializeContent() {
         if (isInstalled) {
             getEntities();
             qualifyEntities();
-            getChests();
-            getNPCs();
         }
     }
 
@@ -64,9 +109,9 @@ public class WorldDungeonPackage extends WorldPackage implements Dungeon {
         if (isInstalled) return;
 
         customBossEntityList.clear();
-        treasureChestList.clear();
-        npcEntities.clear();
         wormholeWorld = null;
+        for (World retiredWorld : retiredWorlds) RetiredWorldRedirect.unregister(retiredWorld.getName());
+        retiredWorlds.clear();
     }
 
     private void getEntities() {
@@ -80,18 +125,6 @@ public class WorldDungeonPackage extends WorldPackage implements Dungeon {
         DungeonUtils.Pair lowestAndHighestValues = DungeonUtils.getLowestAndHighestLevels(customBossEntityList);
         this.lowestLevel = lowestAndHighestValues.getLowestValue();
         this.highestLevel = lowestAndHighestValues.getHighestValue();
-    }
-
-    private void getChests() {
-        for (TreasureChest treasureChest : TreasureChest.getTreasureChestHashMap().values())
-            if (treasureChest != null && matchesPackageWorld(treasureChest.getWorldName()))
-                treasureChestList.add(treasureChest);
-    }
-
-    private void getNPCs() {
-        for (NPCEntity npcEntity : EntityTracker.getNpcEntities().values())
-            if (npcEntity != null && matchesPackageWorld(npcEntity.getWorldName()))
-                npcEntities.add(npcEntity);
     }
 
     private boolean matchesPackageWorld(String worldName) {

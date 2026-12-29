@@ -3,6 +3,9 @@ package com.magmaguy.elitemobs.playerdata.statusscreen;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.magmaguy.elitemobs.advancedcombat.presentation.ClassText;
+import com.magmaguy.elitemobs.advancedcombat.presentation.ClassUiText;
+import com.magmaguy.elitemobs.config.AdvancedCombatSystemConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.config.PartyConfig;
 import com.magmaguy.elitemobs.config.menus.premade.PlayerStatusMenuConfig;
@@ -15,12 +18,14 @@ import com.magmaguy.elitemobs.parties.PartyManager;
 import com.magmaguy.elitemobs.quests.Quest;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.SkillXPCalculator;
+import com.magmaguy.elitemobs.utils.ColorCodeRemap;
 import com.magmaguy.magmacore.dialog.DialogManager;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 
 public class PlayerStatusScreenDialog {
     private static final int DIALOG_WIDTH = 300;
@@ -67,6 +72,10 @@ public class PlayerStatusScreenDialog {
 
         if (SkillsConfig.isSkillSystemEnabled()) {
             listBuilder.addDialog(DialogManager.DialogReference.inline(buildSkillsDialog(player)));
+        }
+
+        if (AdvancedCombatSystemConfig.isEnabled()) {
+            listBuilder.addDialog(DialogManager.DialogReference.inline(buildClassesDialog()));
         }
 
         if (PartyConfig.isEnabled() && player.hasPermission("elitemobs.party")) {
@@ -197,38 +206,20 @@ public class PlayerStatusScreenDialog {
             builder.addBody(DialogManager.PlainMessageBody.of(teleportText.toString().trim()).width(DIALOG_WIDTH));
         }
 
-        // Add dungeon teleport buttons
-        for (EMPackage emPackage : EMPackage.getEmPackages().values()) {
-            if (!emPackage.isInstalled() ||
-                    !(emPackage instanceof CombatContent) ||
-                    emPackage.getContentPackagesConfigFields().isEnchantmentChallenge()) continue;
-            if (!emPackage.getContentPackagesConfigFields().isListedInTeleports()) continue;
-
-            String dungeonName = processText(emPackage.getContentPackagesConfigFields().getName());
-            String playerInfo = emPackage.getContentPackagesConfigFields().getPlayerInfo();
-            String hoverInfo;
-            if (playerInfo != null) {
-                hoverInfo = PlayerStatusMenuConfig.getOnTeleportHover() + "\n" +
-                                playerInfo
-                                        .replace("$bossCount", emPackage.getCustomBossEntityList().size() + "")
-                                        .replace("$lowestTier", ((CombatContent) emPackage).getLowestLevel() + "")
-                                        .replace("$highestTier", ((CombatContent) emPackage).getHighestLevel() + "");
-            } else {
-                hoverInfo = PlayerStatusMenuConfig.getOnTeleportHover();
-            }
-
-            DialogManager.ActionButton button = DialogManager.ActionButton.of(
-                    dungeonName,
-                    new DialogManager.RunCommandAction("/elitemobs dungeontpdialog " +
-                            emPackage.getContentPackagesConfigFields().getFilename())
-            ).width(DIALOG_WIDTH);
-
-            if (hoverInfo != null && !hoverInfo.isEmpty()) {
-                button.tooltip(processText(hoverInfo));
-            }
-
-            builder.columns(1);
-            builder.addAction(button);
+        List<TeleportGroups.Group<EMPackage>> groups = TeleportGroups.current();
+        if (groups.size() > 1 && TeleportGroups.dungeonCount(groups) > TeleportGroups.DIALOG_GROUPING_THRESHOLD) {
+            // Dialogs cannot show headings between buttons, so a long list opens one group at a time.
+            for (TeleportGroups.Group<EMPackage> group : groups)
+                builder.addAction(DialogManager.ActionButton.of(
+                        processText(PlayerStatusMenuConfig.getDialogTeleportGroupButton()
+                                .replace("$group", group.name())
+                                .replace("$count", group.dungeons().size() + "")),
+                        new DialogManager.RunCommandAction("/elitemobs teleportsdialog " + group.key())
+                ).width(DIALOG_WIDTH));
+        } else {
+            for (TeleportGroups.Group<EMPackage> group : groups)
+                for (EMPackage emPackage : group.dungeons())
+                    builder.addAction(dungeonTeleportButton(emPackage));
         }
 
         // Back button
@@ -236,6 +227,68 @@ public class PlayerStatusScreenDialog {
         addBackButton(builder);
 
         return builder;
+    }
+
+    /**
+     * Opens one teleport group, with a button back to the full teleport list.
+     */
+    public static void showTeleportGroupDialog(Player player, String groupKey) {
+        TeleportGroups.Group<EMPackage> group = TeleportGroups.find(groupKey);
+        if (group == null) {
+            showTeleportsDialog(player);
+            return;
+        }
+        DialogManager.MultiActionDialogBuilder builder = new DialogManager.MultiActionDialogBuilder();
+        builder.title(processText(group.name()));
+        for (EMPackage emPackage : group.dungeons())
+            builder.addAction(dungeonTeleportButton(emPackage));
+        builder.columns(1);
+        builder.addAction(DialogManager.ActionButton.of(
+                PlayerStatusMenuConfig.getDialogTeleportGroupBackButton(),
+                new DialogManager.RunCommandAction("/elitemobs teleportsdialog")
+        ).width(DIALOG_WIDTH));
+        DialogManager.sendDialog(player, builder);
+    }
+
+    /**
+     * Reopens the teleport list where a player left it: the group holding the dungeon they backed out of,
+     * when the list is grouped.
+     */
+    public static void showTeleportsDialogAt(Player player, EMPackage emPackage) {
+        List<TeleportGroups.Group<EMPackage>> groups = TeleportGroups.current();
+        if (emPackage != null && groups.size() > 1 && TeleportGroups.dungeonCount(groups) > TeleportGroups.DIALOG_GROUPING_THRESHOLD)
+            for (TeleportGroups.Group<EMPackage> group : groups)
+                if (group.dungeons().contains(emPackage)) {
+                    showTeleportGroupDialog(player, group.key());
+                    return;
+                }
+        showTeleportsDialog(player);
+    }
+
+    private static DialogManager.ActionButton dungeonTeleportButton(EMPackage emPackage) {
+        String dungeonName = processText(emPackage.getContentPackagesConfigFields().getName());
+        String playerInfo = emPackage.getContentPackagesConfigFields().getPlayerInfo();
+        String hoverInfo;
+        if (playerInfo != null) {
+            hoverInfo = PlayerStatusMenuConfig.getOnTeleportHover() + "\n" +
+                            playerInfo
+                                    .replace("$bossCount", emPackage.getCustomBossEntityList().size() + "")
+                                    .replace("$lowestTier", ((CombatContent) emPackage).getLowestLevel() + "")
+                                    .replace("$highestTier", ((CombatContent) emPackage).getHighestLevel() + "");
+        } else {
+            hoverInfo = PlayerStatusMenuConfig.getOnTeleportHover();
+        }
+
+        DialogManager.ActionButton button = DialogManager.ActionButton.of(
+                dungeonName,
+                new DialogManager.RunCommandAction("/elitemobs dungeontpdialog " +
+                        emPackage.getContentPackagesConfigFields().getFilename())
+        ).width(DIALOG_WIDTH);
+
+        if (hoverInfo != null && !hoverInfo.isEmpty()) {
+            button.tooltip(processText(hoverInfo));
+        }
+        return button;
     }
 
     /**
@@ -427,6 +480,32 @@ public class PlayerStatusScreenDialog {
         return builder;
     }
 
+    private static DialogManager.MultiActionDialogBuilder buildClassesDialog() {
+        ClassesDialogText text = classesDialogText();
+        DialogManager.MultiActionDialogBuilder builder = new DialogManager.MultiActionDialogBuilder()
+                .title(text.title())
+                .columns(1)
+                .addBody(DialogManager.PlainMessageBody.of(text.body())
+                        .width(DIALOG_WIDTH));
+
+        builder.addAction(DialogManager.ActionButton.of(
+                text.button(),
+                new DialogManager.RunCommandAction("/elitemobs class"))
+                .width(DIALOG_WIDTH));
+        addBackButton(builder);
+        return builder;
+    }
+
+    /** What the Classes page of the status dialog says. */
+    static ClassesDialogText classesDialogText() {
+        return new ClassesDialogText("<g:#6D3AA8:#A855F7>⚗ " + ClassText.ui(ClassUiText.CLASSES_TITLE) + "</g>",
+                ClassText.ui(ClassUiText.CLASSES_DIALOG_BODY),
+                "<g:#267A78:#58B8A9>" + ClassText.ui(ClassUiText.OPEN_CLASSES) + "</g>");
+    }
+
+    record ClassesDialogText(String title, String body, String button) {
+    }
+
     private static DialogManager.MultiActionDialogBuilder buildPartyDialog(Player player) {
         DialogManager.MultiActionDialogBuilder builder = new DialogManager.MultiActionDialogBuilder()
                 .title(PlayerStatusMenuConfig.getDialogTitleParty())
@@ -613,6 +692,7 @@ public class PlayerStatusScreenDialog {
      */
     private static String processText(String text) {
         if (text == null) return null;
-        return text.replace("§0", "§f").replace("&0", "&f");
+        Map<Character, Character> blackToWhite = Map.of('0', 'f');
+        return ColorCodeRemap.remap(ColorCodeRemap.remap(text, '§', blackToWhite), '&', blackToWhite);
     }
 }

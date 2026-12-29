@@ -2,10 +2,13 @@ package com.magmaguy.elitemobs.skills;
 
 import com.magmaguy.elitemobs.antiexploit.FarmingProtection;
 import com.magmaguy.elitemobs.api.EliteMobDeathEvent;
+import com.magmaguy.elitemobs.api.EliteSkillXpGainEvent;
 import com.magmaguy.elitemobs.combatsystem.ScaledCombatRewardResolver;
 import com.magmaguy.elitemobs.combatsystem.displays.BossHealthDisplay;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatModule;
+import com.magmaguy.elitemobs.advancedcombat.progression.AwardResult;
 import com.magmaguy.elitemobs.config.menus.premade.SkillBonusMenuConfig;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
@@ -21,13 +24,18 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.HashSet;
+import java.util.UUID;
 
 /**
  * Handles skill XP awards when elite mobs are killed.
  * <p>
- * Players earn weapon XP based on the weapon they used to deal damage,
- * and armor XP at 1/3 the rate on every kill (so it always trails behind weapons).
+ * A hit with either of an active class's two supported weapons trains both equally.
+ * Other weapons earn their own XP. Armor earns a separate third of the damage reward.
  */
 public class SkillXPHandler implements Listener {
 
@@ -60,9 +68,10 @@ public class SkillXPHandler implements Listener {
         Location deathLocation = eliteEntity.getLocation();
 
         // Calculate total damage for proportional XP distribution
-        double totalDamage = eliteEntity.getDamagers().values().stream()
-                .mapToDouble(Double::doubleValue)
-                .sum();
+        Map<java.util.UUID, Double> damageByPlayer = new java.util.HashMap<>();
+        for (var contribution : eliteEntity.getDamagers().entrySet())
+            damageByPlayer.merge(contribution.getKey().getUniqueId(), contribution.getValue(), Double::sum);
+        double totalDamage = damageByPlayer.values().stream().mapToDouble(Double::doubleValue).sum();
 
         if (totalDamage <= 0) return;
 
@@ -73,10 +82,28 @@ public class SkillXPHandler implements Listener {
                 ? instancedBoss.getLockoutPlayers()
                 : Set.of();
 
-        // Award XP to each player who contributed
-        for (Map.Entry<Player, Double> entry : eliteEntity.getDamagers().entrySet()) {
-            Player player = entry.getKey();
-            double damageDealt = entry.getValue();
+        // Class participation includes meaningful healing, mitigation and threat in addition to
+        // damage. Foundation skills keep their established damage-proportional distribution.
+        Set<Player> meaningfulParticipants = AdvancedCombatModule.isInitialized()
+                ? AdvancedCombatModule.get().meaningfulParticipants(eliteEntity)
+                : new LinkedHashSet<>(eliteEntity.getDamagers().keySet());
+
+        // Class progression belongs to the encounter, not to a participant's combat level or
+        // damage share. Resolve it once so every eligible damage/healing/mitigation/threat
+        // contributor receives the exact same raw class-XP award. Classes deliberately level at
+        // exactly half the weapon-skill rate.
+        double bossMultiplier = SkillXPCalculator.calculateBossXPMultiplier(
+                eliteEntity.getHealthMultiplier(), eliteEntity.getDamageMultiplier());
+        long rawClassReward = Math.max(0L, (long) (
+                SkillXPCalculator.calculateMobXP(Math.max(1, eliteEntity.getLevel())) * bossMultiplier / 2D));
+
+        // Award XP to each meaningful participant.
+        Set<UUID> awardedPlayers = new HashSet<>();
+        for (Player participant : meaningfulParticipants) {
+            if (!awardedPlayers.add(participant.getUniqueId())) continue;
+            Player player = org.bukkit.Bukkit.getPlayer(participant.getUniqueId());
+            if (player == null || !player.isOnline() || !player.isValid()) continue;
+            double damageDealt = damageByPlayer.getOrDefault(player.getUniqueId(), 0D);
 
             // Skip NPCs and players not in memory
             if (player.hasMetadata("NPC")) continue;
@@ -95,6 +122,12 @@ public class SkillXPHandler implements Listener {
                 }
             }
 
+            AwardResult classAward = AdvancedCombatModule.isInitialized()
+                    && classXpInRange(player, rewardLevel, eliteEntity.isScaledCombat())
+                    ? AdvancedCombatModule.get().awardClassXp(player, rawClassReward)
+                    : null;
+            long classXpEarned = classAward == null ? 0L : classAward.appliedXp();
+
             // Get effective mob level (capped at +5 above combat level)
             int effectiveMobLevel = FarmingProtection.getEffectiveMobLevelForXP(player, rewardLevel);
 
@@ -102,6 +135,8 @@ public class SkillXPHandler implements Listener {
             // decide whether the mob is too low for that specific skill below.
             double xpMultiplier = FarmingProtection.getXPMultiplier(player, rewardLevel);
             if (xpMultiplier <= 0) {
+                if (classXpEarned > 0 && deathLocation != null)
+                    BossHealthDisplay.createXPPopup(deathLocation, player, classXpEarned);
                 continue;
             }
 
@@ -114,24 +149,27 @@ public class SkillXPHandler implements Listener {
             long baseXP = SkillXPCalculator.calculateMobXP(effectiveMobLevel);
 
             // Apply boss multiplier based on HP and damage multipliers
-            double bossMultiplier = SkillXPCalculator.calculateBossXPMultiplier(
-                    eliteEntity.getHealthMultiplier(), eliteEntity.getDamageMultiplier());
             baseXP = (long) (baseXP * bossMultiplier);
 
             // Calculate proportional XP based on damage contribution
             double damagePercent = damageDealt / totalDamage;
             long earnedXP = (long) (baseXP * damagePercent);
 
-            if (earnedXP <= 0) continue;
+            if (earnedXP <= 0) {
+                if (classXpEarned > 0 && deathLocation != null)
+                    BossHealthDisplay.createXPPopup(deathLocation, player, classXpEarned);
+                continue;
+            }
 
-            // Award weapon XP based on main hand weapon
-            long weaponXP = awardWeaponXP(player, earnedXP, rewardLevel, eliteEntity.isScaledCombat());
+            // The class and weapon eligible for each damage contribution were recorded on hit.
+            long weaponXP = awardWeaponXP(
+                    player, eliteEntity, earnedXP, damageDealt, rewardLevel, eliteEntity.isScaledCombat());
 
             // Award armor XP (always, at 1/3 rate)
-            long armorXP = awardArmorXP(player, earnedXP, rewardLevel, eliteEntity.isScaledCombat());
+            long armorXP = awardArmorXP(player, eliteEntity, earnedXP, rewardLevel, eliteEntity.isScaledCombat());
 
             // Show XP popup with total XP earned (weapon + armor)
-            long totalXPEarned = weaponXP + armorXP;
+            long totalXPEarned = saturatedSum(saturatedSum(weaponXP, armorXP), classXpEarned);
             if (totalXPEarned > 0 && deathLocation != null) {
                 BossHealthDisplay.createXPPopup(deathLocation, player, totalXPEarned);
             }
@@ -139,17 +177,48 @@ public class SkillXPHandler implements Listener {
     }
 
     /**
-     * Awards weapon XP to a player based on their equipped weapon.
+     * Awards each skill's share through its own eligibility, perk and event checks.
      *
      * @return The amount of XP awarded, or 0 if no weapon skill applies
      */
-    private long awardWeaponXP(Player player, long baseXP, int rewardLevel, boolean scaledCombat) {
+    private long awardWeaponXP(
+            Player player,
+            EliteEntity eliteEntity,
+            long playerEarnedXP,
+            double playerDamage,
+            int rewardLevel,
+            boolean scaledCombat) {
         if (!PlayerData.isDataLoaded(player.getUniqueId())) return 0;
-        Material weaponMaterial = player.getInventory().getItemInMainHand().getType();
-        SkillType skillType = SkillType.fromMaterial(weaponMaterial);
+        // Never infer a weapon at death. Class abilities are intentionally source-less, and a
+        // player may have switched items since any delayed projectile launched. Only damage that
+        // carried a hit-time or launch-time skill identity is eligible for weapon progression.
+        Map<SkillType, Long> shares = eliteEntity.weaponXpShares(player.getUniqueId(), playerEarnedXP, playerDamage);
+        long totalAwarded = 0L;
+        for (Map.Entry<SkillType, Long> entry : shares.entrySet()) {
+            totalAwarded = saturatedSum(totalAwarded, awardSkillXP(
+                    player, eliteEntity, entry.getKey(), entry.getValue(), rewardLevel, scaledCombat));
+        }
+        return totalAwarded;
+    }
 
-        // No XP if not holding a recognized weapon
-        if (skillType == null) return 0;
+    private static boolean classXpInRange(Player player, int rewardLevel, boolean scaledCombat) {
+        if (!FarmingProtection.isLevelRewardProtectionEnabled() || scaledCombat) return true;
+        return AdvancedCombatModule.get().profile(player.getUniqueId())
+                .flatMap(snapshot -> snapshot.optionalActiveLineage())
+                .map(active -> FarmingProtection.isSkillXPInRange(
+                        active.activeEffectiveLevel(), rewardLevel, false))
+                .orElse(true);
+    }
+
+    private long awardSkillXP(
+            Player player,
+            EliteEntity eliteEntity,
+            SkillType skillType,
+            long baseXP,
+            int rewardLevel,
+            boolean scaledCombat) {
+
+        if (!PlayerData.isDataLoaded(player.getUniqueId())) return 0;
 
         // Get current XP before adding
         long oldXP = PlayerData.getSkillXP(player.getUniqueId(), skillType);
@@ -161,12 +230,27 @@ public class SkillXPHandler implements Listener {
             return 0;
         }
 
-        // Add XP with the skill's multiplier (weapons have 1.0x)
+        // Keep eligibility in the native award path. Permission perks and listeners cannot
+        // turn an excluded kill or out-of-range skill into a reward.
         long xpToAdd = SkillXPCalculator.applySkillMultiplier(skillType, baseXP);
+        xpToAdd = SkillXpPerks.apply(player, skillType, xpToAdd);
+        EliteSkillXpGainEvent event = new EliteSkillXpGainEvent(player, skillType, eliteEntity, xpToAdd);
+        Bukkit.getPluginManager().callEvent(event);
+        if (event.isCancelled() || event.getXp() == 0 || !PlayerData.isDataLoaded(player.getUniqueId())) return 0;
+
+        // A listener may have made an administrative XP write. Use the actual pre-commit
+        // total, cap the increment to its remaining capacity, and report only the real delta.
+        oldXP = PlayerData.getSkillXP(player.getUniqueId(), skillType);
+        if (oldXP < 0) return 0;
+        previousLevel = SkillXPCalculator.levelFromTotalXP(oldXP);
+        xpToAdd = Math.min(event.getXp(), Long.MAX_VALUE - oldXP);
+        if (xpToAdd == 0) return 0;
         long newXP = PlayerData.addSkillXP(player.getUniqueId(), skillType, xpToAdd);
+        long appliedXP = newXP - oldXP;
+        if (appliedXP <= 0) return 0;
 
         // Show XP bar animation
-        SkillXPBar.showXPGain(player, skillType, oldXP, newXP, xpToAdd);
+        SkillXPBar.showXPGain(player, skillType, oldXP, newXP, appliedXP);
 
         // Check for level up
         int newLevel = SkillXPCalculator.levelFromTotalXP(newXP);
@@ -174,7 +258,7 @@ public class SkillXPHandler implements Listener {
             notifyLevelUp(player, skillType, newLevel);
         }
 
-        return xpToAdd;
+        return appliedXP;
     }
 
     /**
@@ -184,32 +268,13 @@ public class SkillXPHandler implements Listener {
      *
      * @return The amount of XP awarded
      */
-    private long awardArmorXP(Player player, long baseXP, int rewardLevel, boolean scaledCombat) {
+    private long awardArmorXP(Player player, EliteEntity eliteEntity, long baseXP, int rewardLevel, boolean scaledCombat) {
         if (!PlayerData.isDataLoaded(player.getUniqueId())) return 0;
-        // Get current XP before adding
-        long oldXP = PlayerData.getSkillXP(player.getUniqueId(), SkillType.ARMOR);
-        int previousLevel = SkillXPCalculator.levelFromTotalXP(oldXP);
+        return awardSkillXP(player, eliteEntity, SkillType.ARMOR, baseXP, rewardLevel, scaledCombat);
+    }
 
-        if (FarmingProtection.isLevelRewardProtectionEnabled() &&
-                !FarmingProtection.isSkillXPInRange(previousLevel, rewardLevel, scaledCombat)) {
-            notifySkillXPTooLow(player, SkillType.ARMOR, rewardLevel, previousLevel);
-            return 0;
-        }
-
-        // Armor XP is at 1/3 rate (always awarded on kills)
-        long armorXP = SkillXPCalculator.applySkillMultiplier(SkillType.ARMOR, baseXP);
-        long newXP = PlayerData.addSkillXP(player.getUniqueId(), SkillType.ARMOR, armorXP);
-
-        // Show XP bar animation
-        SkillXPBar.showXPGain(player, SkillType.ARMOR, oldXP, newXP, armorXP);
-
-        // Check for level up
-        int newLevel = SkillXPCalculator.levelFromTotalXP(newXP);
-        if (newLevel > previousLevel) {
-            notifyLevelUp(player, SkillType.ARMOR, newLevel);
-        }
-
-        return armorXP;
+    private static long saturatedSum(long first, long second) {
+        return first > Long.MAX_VALUE - second ? Long.MAX_VALUE : first + second;
     }
 
     /**

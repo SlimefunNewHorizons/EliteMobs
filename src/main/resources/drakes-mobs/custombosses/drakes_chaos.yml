@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: WITHER_SKELETON
+name: "$bossLevel &4&lAvatar del Caos"
+level: dynamic
+healthMultiplier: 3.5
+damageMultiplier: 1.5
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_fire.yml
+- attack_push.yml
+- attack_wither.yml

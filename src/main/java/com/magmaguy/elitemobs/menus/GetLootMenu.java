@@ -8,6 +8,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -19,8 +20,8 @@ import java.util.*;
  */
 public class GetLootMenu extends EliteMenu implements Listener {
 
-    private static final List<Integer> lootSlots = new ArrayList<>(new ArrayList<>(List.of(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31,
-            32, 33, 34, 37, 38, 39, 40, 41, 42, 43, 46, 47, 48, 49, 50, 51, 52)));
+    private static final List<Integer> lootSlots = new ArrayList<>(List.of(10, 11, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24, 25, 28, 29, 30, 31,
+            32, 33, 34, 37, 38, 39, 40, 41, 42, 43, 46, 47, 48, 49, 50, 51, 52));
     public static HashMap<UUID, GetLootMenu> inventories = new HashMap<>();
 
     public GetLootMenu(Player player) {
@@ -31,10 +32,7 @@ public class GetLootMenu extends EliteMenu implements Listener {
         lootNavigationConstructor(fakeChestInventory);
         lootConstructor(fakeChestInventory);
 
-        player.openInventory(fakeChestInventory);
-        inventory = fakeChestInventory;
-
-        inventories.put(player.getUniqueId(), this);
+        open(player, fakeChestInventory);
     }
     private final String shopName = GetLootMenuConfig.menuName;
     public int currentHeaderPage = 1;
@@ -42,6 +40,9 @@ public class GetLootMenu extends EliteMenu implements Listener {
     public boolean filter = false;
     public int filterRank = 0;
     public Inventory inventory;
+    private final Map<Integer, Integer> headerTiers = new HashMap<>();
+    private boolean hasNextHeaderPage;
+    private boolean hasNextLootPage;
 
     public GetLootMenu(Player player, GetLootMenu getLootMenu) {
         this.currentHeaderPage = getLootMenu.currentHeaderPage;
@@ -54,13 +55,20 @@ public class GetLootMenu extends EliteMenu implements Listener {
         lootNavigationConstructor(fakeChestInventory);
         lootConstructor(fakeChestInventory);
 
-        player.openInventory(fakeChestInventory);
-        inventory = fakeChestInventory;
+        open(player, fakeChestInventory);
+    }
 
-        inventories.put(player.getUniqueId(), this);
+    private void open(Player player, Inventory inventory) {
+        this.inventory = inventory;
+        player.openInventory(inventory);
+        if (player.getOpenInventory().getTopInventory() == inventory)
+            inventories.put(player.getUniqueId(), this);
     }
 
     public static void shutdown() {
+        for (GetLootMenu menu : new ArrayList<>(inventories.values()))
+            for (var viewer : new ArrayList<>(menu.inventory.getViewers()))
+                viewer.closeInventory();
         inventories.clear();
     }
 
@@ -83,13 +91,16 @@ public class GetLootMenu extends EliteMenu implements Listener {
 
         List<Integer> keySet = new ArrayList<>(CustomItem.getTieredLoot().keySet());
         Collections.sort(keySet);
+        hasNextHeaderPage = keySet.size() > currentHeaderPage * 6;
 
         int counter = 1;
         for (int number : tierSlots) {
             if (keySet.size() >= counter + ((currentHeaderPage - 1) * 6)) {
+                int tier = keySet.get((counter - 1) + ((currentHeaderPage - 1) * 6));
+                headerTiers.put(number, tier);
                 ItemStack chest = new ItemStack(Material.CHEST, 1);
                 ItemMeta chestItemMeta = chest.getItemMeta();
-                chestItemMeta.setDisplayName(GetLootMenuConfig.tierTranslation + " " + keySet.get((counter - 1) + ((currentHeaderPage - 1) * 6)));
+                chestItemMeta.setDisplayName(GetLootMenuConfig.tierTranslation + " " + tier);
                 List<String> lore = new ArrayList();
                 lore.add(GetLootMenuConfig.itemFilterTranslation);
                 chestItemMeta.setLore(lore);
@@ -108,20 +119,21 @@ public class GetLootMenu extends EliteMenu implements Listener {
 
     private void lootConstructor(Inventory inventory) {
 
-        List<ItemStack> getLootList = new ArrayList<>();
-        for (List<ItemStack> list : CustomItem.getTieredLoot().values())
-            getLootList.addAll(list);
+        List<ItemStack> getLootList;
+        if (filter) {
+            getLootList = CustomItem.getTieredLoot().get(filterRank);
+            if (getLootList == null) getLootList = List.of();
+        } else {
+            getLootList = new ArrayList<>();
+            for (List<ItemStack> list : CustomItem.getTieredLoot().values())
+                getLootList.addAll(list);
+        }
+        hasNextLootPage = getLootList.size() > currentLootPage * lootSlots.size();
 
         int counter = 1;
         for (int number : lootSlots) {
-            if (!filter) {
-                if (getLootList.size() >= counter + ((currentLootPage - 1) * 35))
-                    inventory.setItem(number, getLootList.get(counter - 1 + ((currentLootPage - 1) * 35)));
-            } else {
-                List<ItemStack> currentRankLoot = CustomItem.getTieredLoot().get(filterRank);
-                if (currentRankLoot.size() >= counter + ((currentLootPage - 1) * 35))
-                    inventory.setItem(number, currentRankLoot.get(counter - 1 + ((currentLootPage - 1) * 35)));
-            }
+            if (getLootList.size() >= counter + ((currentLootPage - 1) * lootSlots.size()))
+                inventory.setItem(number, getLootList.get(counter - 1 + ((currentLootPage - 1) * lootSlots.size())));
             counter++;
         }
     }
@@ -130,13 +142,8 @@ public class GetLootMenu extends EliteMenu implements Listener {
         @EventHandler
         public void onClick(InventoryClickEvent event) {
 
-            GetLootMenu getLootMenu = null;
-            for (GetLootMenu iteratedMenu : inventories.values())
-                if (iteratedMenu != null && iteratedMenu.inventory.equals(event.getInventory())) {
-                    getLootMenu = iteratedMenu;
-                    break;
-                }
-            if (getLootMenu == null) return;
+            GetLootMenu getLootMenu = inventories.get(event.getWhoClicked().getUniqueId());
+            if (getLootMenu == null || !getLootMenu.inventory.equals(event.getInventory())) return;
             if (event.getClickedInventory() == null) return;
             event.setCancelled(true);
 
@@ -154,7 +161,7 @@ public class GetLootMenu extends EliteMenu implements Listener {
                 return;
             }
 
-            if (currentItem == null || currentItem.getItemMeta() == null) return;
+            if (currentItem.getItemMeta() == null) return;
             //CASE: If it was the "back to home" button
             if (event.getSlot() == 4) {
                 new GetLootMenu(player);
@@ -163,7 +170,7 @@ public class GetLootMenu extends EliteMenu implements Listener {
 
             //CASE: Left header arrow, previous tier
             if (event.getSlot() == 0) {
-                if (getLootMenu.currentHeaderPage - 1 > 1) {
+                if (getLootMenu.currentHeaderPage > 1) {
                     getLootMenu.currentHeaderPage--;
                     new GetLootMenu(player, getLootMenu);
                 }
@@ -171,6 +178,7 @@ public class GetLootMenu extends EliteMenu implements Listener {
             }
 
             if (event.getSlot() == 8) {
+                if (!getLootMenu.hasNextHeaderPage) return;
                 getLootMenu.currentHeaderPage++;
                 new GetLootMenu(player, getLootMenu);
                 return;
@@ -184,22 +192,26 @@ public class GetLootMenu extends EliteMenu implements Listener {
             }
 
             if (event.getSlot() == 35) {
+                if (!getLootMenu.hasNextLootPage) return;
                 getLootMenu.currentLootPage++;
                 new GetLootMenu(player, getLootMenu);
                 return;
             }
 
-            if (event.getSlot() == 1 ||
-                    event.getSlot() == 2 ||
-                    event.getSlot() == 3 ||
-                    event.getSlot() == 5 ||
-                    event.getSlot() == 6 ||
-                    event.getSlot() == 7) {
+            Integer tier = getLootMenu.headerTiers.get(event.getSlot());
+            if (tier != null) {
                 getLootMenu.filter = true;
-                getLootMenu.filterRank = Integer.parseInt(currentItem.getItemMeta().getDisplayName().split("\\s")[1]);
+                getLootMenu.filterRank = tier;
                 getLootMenu.currentLootPage = 1;
                 new GetLootMenu(player, getLootMenu);
             }
+        }
+
+        @EventHandler
+        public void onClose(InventoryCloseEvent event) {
+            GetLootMenu menu = inventories.get(event.getPlayer().getUniqueId());
+            if (menu != null && menu.inventory.equals(event.getInventory()))
+                inventories.remove(event.getPlayer().getUniqueId(), menu);
         }
 
     }

@@ -1,5 +1,6 @@
 package com.magmaguy.elitemobs.commands;
 
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatModule;
 import com.magmaguy.elitemobs.commands.admin.GetTierCommand;
 import com.magmaguy.magmacore.command.AdvancedCommand;
 import com.magmaguy.magmacore.command.CommandData;
@@ -22,6 +23,9 @@ public class LootDebugLimitedCommand extends AdvancedCommand {
 
     @Override
     public void execute(CommandData commandData) {
-        GetTierCommand.getLimited(commandData.getPlayerSender(), commandData.getIntegerArgument("level"));
+        Integer parsedLevel = commandData.getIntegerArgument("level");
+        if (parsedLevel == null) return;
+        GetTierCommand.getLimited(commandData.getPlayerSender(), parsedLevel);
+        AdvancedCombatModule.scaleClassesForDebugLoadout(commandData.getPlayerSender(), parsedLevel);
     }
 }

@@ -4,12 +4,11 @@ import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
 import com.magmaguy.elitemobs.combatsystem.CombatDamageContext;
 import com.magmaguy.elitemobs.config.DungeonsConfig;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
 import com.magmaguy.elitemobs.skills.SkillType;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
 import com.magmaguy.elitemobs.skills.bonuses.interfaces.CooldownSkill;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Location;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
@@ -29,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SpectralScytheSkill extends SkillBonus implements CooldownSkill {
 
     public static final String SKILL_ID = "hoes_spectral_scythe";
-    private static final long BASE_COOLDOWN = 30; // 30 seconds
+    private static final double BASE_COOLDOWN = 25; // seconds, 0.5% shorter per skill level, never below half
     private static final double PROJECTILE_RANGE = 10.0;
     private static final double BASE_DAMAGE_MULTIPLIER = 2.0; // 200% of weapon damage
 
@@ -44,11 +43,7 @@ public class SpectralScytheSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public long getCooldownSeconds(int skillLevel) {
-        if (configFields != null && configFields.getCooldownSeconds() > 0)
-            return Math.max(1L, Math.round(configFields.calculateCooldown(skillLevel)));
-        // Base cooldown - 0.2s per level, 20s at level 50
-        long reduction = (long) (skillLevel * 0.2);
-        return Math.max(12, BASE_COOLDOWN - reduction);
+        return scaledCooldown(BASE_COOLDOWN, skillLevel);
     }
 
     @Override
@@ -87,7 +82,9 @@ public class SpectralScytheSkill extends SkillBonus implements CooldownSkill {
     public void onActivate(Player player, Object event) {
         if (isOnCooldown(player)) {
             long remaining = getRemainingCooldown(player);
-            player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(DungeonsConfig.getSpectralScytheCooldownMessage().replace("$time", String.valueOf(remaining))));
+            ActionBarCompositor.show(player, ActionBarCompositor.Source.SKILL_FEEDBACK,
+                    DungeonsConfig.getSpectralScytheCooldownMessage()
+                            .replace("$time", String.valueOf(remaining)));
             return;
         }
 
@@ -139,9 +136,8 @@ public class SpectralScytheSkill extends SkillBonus implements CooldownSkill {
     }
 
     private double calculateDamage(int skillLevel) {
-        // Power budget: a 20s cooldown at level 50 is a 1-in-20 trigger, so the projectile is
-        // worth 4 hits of damage (E = 0.05 * 4.00 = 0.20). Hardcoded rather than read from
-        // config so every server runs the same numbers while the rebalance is being validated.
+        // The projectile is worth 4 hits of damage at level 50, on a 25 second cooldown that is
+        // 0.5% shorter per level (19 seconds at level 50).
         return scaled(BASE_DAMAGE_MULTIPLIER, 0.04, skillLevel); // 200% base + 4% per level
     }
 

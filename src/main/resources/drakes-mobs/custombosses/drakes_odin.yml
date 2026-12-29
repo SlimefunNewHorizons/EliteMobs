@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: EVOKER
+name: "$bossLevel &6&lOdin, Padre de Todo"
+level: dynamic
+healthMultiplier: 6.5
+damageMultiplier: 1.7
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_blinding.lua
+- attack_lightning.yml
+- spirit_walk.yml

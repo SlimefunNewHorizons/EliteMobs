@@ -1,7 +1,7 @@
 package com.magmaguy.elitemobs.items;
 
 import com.magmaguy.elitemobs.api.utils.EliteItemManager;
-import net.md_5.bungee.api.chat.ComponentBuilder;
+import com.magmaguy.elitemobs.utils.LegacyChat;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
@@ -21,7 +21,8 @@ public class ShareItem {
 
         String name = itemStack.getItemMeta().getDisplayName();
 
-        TextComponent interactiveMessage = new TextComponent(player.getDisplayName() + ": " + name);
+        // Item names can be gradients, which a component's own text cannot show: see LegacyChat.
+        TextComponent interactiveMessage = LegacyChat.component(player.getDisplayName() + ": " + name);
         setItemHoverEvent(interactiveMessage, itemStack);
 
         for (Player onlinePlayer : Bukkit.getServer().getOnlinePlayers())
@@ -35,17 +36,16 @@ public class ShareItem {
         if (itemStack.getItemMeta().hasLore())
             for (String loreString : itemStack.getItemMeta().getLore())
                 stringList += "\n" + ChatColor.DARK_PURPLE + ChatColor.ITALIC + loreString;
-        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder(stringList).create()));
+        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, LegacyChat.hoverText(stringList)));
     }
 
     public static TextComponent hoverableItemTextComponent(ItemStack itemStack) {
-        TextComponent textComponent = new TextComponent();
+        TextComponent textComponent = LegacyChat.component(itemStack.getItemMeta().getDisplayName());
         String stringList = "";
         if (itemStack.getItemMeta().hasLore())
             for (String loreString : itemStack.getItemMeta().getLore())
                 stringList += "\n" + ChatColor.DARK_PURPLE + ChatColor.ITALIC + loreString;
-        textComponent.setText(itemStack.getItemMeta().getDisplayName());
-        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder(stringList).create()));
+        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, LegacyChat.hoverText(stringList)));
         return textComponent;
     }
 

@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: STRAY
+name: "$bossLevel &7&lEspectro Antiguo"
+level: dynamic
+healthMultiplier: 3.0
+damageMultiplier: 1.35
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_freeze.yml
+- attack_gravity.lua
+- spirit_walk.yml

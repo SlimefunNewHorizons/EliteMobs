@@ -6,7 +6,6 @@ import org.bukkit.entity.Player;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * Configuration for the skill leveling system.
@@ -30,11 +29,15 @@ public class SkillsConfig extends ConfigurationFile {
     @Getter
     private static List<String> skillWorldExclusions;
     @Getter
+    private static List<String> classLabelWorldExclusions;
+    @Getter
     private static String skillBarTitleFormat;
     @Getter
     private static String skillLevelUpTitleFormat;
     @Getter
     private static String combatLevelFormat;
+    @Getter
+    private static double customXpPerkMultiplier = 1D;
     private static SkillsConfig instance;
 
     public SkillsConfig() {
@@ -53,17 +56,25 @@ public class SkillsConfig extends ConfigurationFile {
     }
 
     public static boolean isWorldExcludedFromSkills(String worldName) {
-        return worldIsExcludedFromSkills(worldName, skillWorldExclusions);
+        return worldIsExcluded(worldName, skillWorldExclusions);
     }
 
-    static boolean worldIsExcludedFromSkills(String worldName, List<String> excludedWorlds) {
+    public static boolean isWorldExcludedFromClassLabels(Player player) {
+        if (player == null || player.getWorld() == null) return false;
+        return worldIsExcluded(player.getWorld().getName(), classLabelWorldExclusions);
+    }
+
+    private static boolean worldIsExcluded(String worldName, List<String> excludedWorlds) {
         if (excludedWorlds == null || excludedWorlds.isEmpty()) return false;
         if (worldName == null || worldName.isBlank()) return false;
         String normalizedWorldName = worldName.trim();
-        return excludedWorlds.stream()
-                .filter(Objects::nonNull)
-                .map(String::trim)
-                .anyMatch(excludedWorld -> !excludedWorld.isEmpty() && excludedWorld.equalsIgnoreCase(normalizedWorldName));
+        //Plain loop: this runs on every player move, so it avoids building a stream each time
+        for (String excludedWorld : excludedWorlds) {
+            if (excludedWorld == null) continue;
+            String trimmed = excludedWorld.trim();
+            if (!trimmed.isEmpty() && trimmed.equalsIgnoreCase(normalizedWorldName)) return true;
+        }
+        return false;
     }
 
     @Override
@@ -73,6 +84,16 @@ public class SkillsConfig extends ConfigurationFile {
                 List.of("Enables or disables the skill leveling system.",
                         "When enabled, players will earn XP for different weapon types and armor."),
                 fileConfiguration, "skillSystemEnabled", true);
+
+        customXpPerkMultiplier = ConfigurationEngine.setDouble(
+                List.of("Multiplier for elitemobs.perks.xp.customboost.<skill> and .all.",
+                        "Overrides fixed XP perks. Must be finite and non-negative; 1.25 gives +25%.",
+                        "Applies only to eligible combat weapon/armor skill XP, before the public award event."),
+                fileConfiguration, "customXpPerkMultiplier", 1D);
+        if (!Double.isFinite(customXpPerkMultiplier) || customXpPerkMultiplier < 0D) {
+            com.magmaguy.magmacore.util.Logger.warn("Invalid customXpPerkMultiplier in skills.yml; using 1.0.");
+            customXpPerkMultiplier = 1D;
+        }
 
         armorSkillHealthBonusEnabled = ConfigurationEngine.setBoolean(
                 List.of("Whether Armor skill grants bonus max health (+1 heart per level above 1).",
@@ -99,13 +120,23 @@ public class SkillsConfig extends ConfigurationFile {
                         "- event_world"),
                 file, fileConfiguration, "skillWorldExclusions", Collections.emptyList(), false);
 
+        classLabelWorldExclusions = ConfigurationEngine.setList(
+                List.of("Hides only the class label above players in these worlds.",
+                        "Player names, combat health displays, skills and XP are unchanged.",
+                        "Players without a selected class keep their normal combat level display.",
+                        "World names are exact and case-insensitive; surrounding spaces are ignored.",
+                        "Leave empty to show class labels in every world. showCombatLevelDisplay still controls all these displays."),
+                file, fileConfiguration, "classLabelWorldExclusions", Collections.emptyList(), false);
+
         skillsMenuTitle = ConfigurationEngine.setString(
                 List.of("Title of the skills menu."),
                 file, fileConfiguration, "skillsMenuTitle", "&5&lYour Skills", true);
 
         showCombatLevelDisplay = ConfigurationEngine.setBoolean(
-                List.of("Whether to show a combat level display above players.",
-                        "Combat level is the average of the two highest weapon skills and armor."),
+                List.of("Whether to show the class or combat level display above players.",
+                        "Combat level is the average of the two highest weapon skills and armor.",
+                        "The display follows player visibility and scoreboard team name-tag visibility exposed by Spigot.",
+                        "Packet-only name-tag changes cannot be detected; disable this setting if another plugin hides names that way."),
                 fileConfiguration, "showCombatLevelDisplay", true);
 
         showXPBar = ConfigurationEngine.setBoolean(

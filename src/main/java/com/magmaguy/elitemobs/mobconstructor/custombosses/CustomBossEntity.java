@@ -5,6 +5,7 @@ import com.magmaguy.elitemobs.api.EliteMobEnterCombatEvent;
 import com.magmaguy.elitemobs.api.EliteMobExitCombatEvent;
 import com.magmaguy.elitemobs.api.EliteMobSpawnEvent;
 import com.magmaguy.elitemobs.api.internal.RemovalReason;
+import com.magmaguy.elitemobs.announcements.InstancedBossAudience;
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.EventsConfig;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
@@ -19,6 +20,7 @@ import com.magmaguy.elitemobs.mobconstructor.mobdata.aggressivemobs.EliteMobProp
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
 import com.magmaguy.elitemobs.powers.meta.CustomSummonPower;
 import com.magmaguy.elitemobs.powers.meta.ElitePower;
+import com.magmaguy.elitemobs.pathfinding.patrol.PatrolService;
 import com.magmaguy.elitemobs.thirdparty.custommodels.CustomModel;
 import com.magmaguy.elitemobs.thirdparty.discordsrv.DiscordSRVAnnouncement;
 import com.magmaguy.elitemobs.thirdparty.libsdisguises.DisguiseEntity;
@@ -45,14 +47,16 @@ import org.bukkit.scheduler.BukkitTask;
 
 import javax.annotation.Nullable;
 import java.util.*;
+import java.util.logging.Level;
 
-public class CustomBossEntity extends EliteEntity implements Listener, PersistentObject, PersistentMovingEntity {
+public class CustomBossEntity extends EliteEntity implements PersistentObject, PersistentMovingEntity {
 
     public static Set<CustomBossEntity> dynamicLevelBossEntities = new HashSet<>();
     @Getter
     protected static HashSet<CustomBossEntity> trackableCustomBosses = new HashSet<>();
     private static BukkitTask dynamicLevelUpdater = null;
     private final List<BukkitTask> globalReinforcements = new ArrayList<>();
+    BukkitTask mountAttachmentTask;
     @Getter
     protected CustomBossesConfigFields customBossesConfigFields;
     protected CustomBossEntity customBossMount = null;
@@ -62,8 +66,7 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     @Setter
     protected Location persistentLocation;
     protected CustomBossTrail customBossTrail;
-    @Getter
-    protected BossTrackingBar bossTrackingBar;
+    private final BossTrackingLifecycle<BossTrackingBar> bossTrackingLifecycle;
     protected Integer escapeMechanism;
     @Getter
     protected PhaseBossEntity phaseBossEntity = null;
@@ -84,12 +87,17 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     @Getter
     @Setter
     private boolean isMount = false;
+    /** A model mount keeps its body tracked by clients, so a seated player rides it instead of staying behind. */
+    @Getter
+    @Setter
+    private boolean rideableModel = false;
     @Getter
     @Setter
     private CustomModel customModel = null;
     @Getter
     private boolean normalizedCombat;
-    private boolean scaledCombat;
+    private Boolean scaledCombatOverride;
+    private boolean eventCombat;
     @Getter
     @Setter
     private CustomMusic bossMusic = null;
@@ -112,16 +120,31 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
      * - {@link CustomEvent} queueing through the {@link CustomSpawn} system
      */
     public CustomBossEntity(CustomBossesConfigFields customBossesConfigFields) {
+        this(customBossesConfigFields, false);
+    }
+
+    /** Overworld events can draw players of any level, even when the boss definition is reused elsewhere. */
+    public static CustomBossEntity forEvent(CustomBossesConfigFields fields) {
+        return new CustomBossEntity(fields, true);
+    }
+
+    private CustomBossEntity(CustomBossesConfigFields customBossesConfigFields, boolean eventCombat) {
         //This creates a placeholder empty EliteMobEntity to be filled in later
         super();
-        if (customBossesConfigFields.getSong() != null)
-            bossMusic = new CustomMusic(customBossesConfigFields.getSong(), this);
-        //This stores everything that will need to be initialized for the EliteMobEntity
-        setCustomBossesConfigFields(customBossesConfigFields);
-        super.setPersistent(customBossesConfigFields.isPersistent());
-        //Phases are final
+        bossTrackingLifecycle = new BossTrackingLifecycle<>(
+                () -> trackableCustomBosses.add(this),
+                () -> trackableCustomBosses.remove(this),
+                () -> new BossTrackingBar(this));
+        // Reject unusable phase definitions before binding powers or scheduling regional work.
+        this.customBossesConfigFields = Objects.requireNonNull(customBossesConfigFields);
+        this.eventCombat = eventCombat || customBossesConfigFields.getBossType() == BossType.EVENT;
         if (customBossesConfigFields.getPhases() != null)
             this.phaseBossEntity = new PhaseBossEntity(this);
+        //This stores everything that will need to be initialized for the EliteMobEntity
+        setCustomBossesConfigFields(customBossesConfigFields);
+        if (customBossesConfigFields.getSong() != null)
+            bossMusic = new CustomMusic(customBossesConfigFields.getSong(), this);
+        super.setPersistent(customBossesConfigFields.isPersistent());
         if (this instanceof RegionalBossEntity)
             super.bypassesProtections = true;
         this.emPackage = EMPackage.getContent(customBossesConfigFields.getFilename());
@@ -146,6 +169,7 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
         dynamicLevelUpdater = new BukkitRunnable() {
             @Override
             public void run() {
+                DynamicLevelPass pass = new DynamicLevelPass();
                 Iterator<CustomBossEntity> iterator = dynamicLevelBossEntities.iterator();
                 while (iterator.hasNext()) {
                     CustomBossEntity customBossEntity = iterator.next();
@@ -154,7 +178,7 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                         continue; // Skip to the next iteration
                     }
                     int currentLevel = customBossEntity.getLevel();
-                    customBossEntity.getDynamicLevel(customBossEntity.getLocation());
+                    customBossEntity.getDynamicLevel(customBossEntity.getLocation(), pass);
                     int newLevel = customBossEntity.getLevel();
 
                     if (currentLevel == newLevel) {
@@ -164,7 +188,8 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                     // In theory, the damage should update automatically; the only thing that needs updating should be the health
                     customBossEntity.setMaxHealth();
                     customBossEntity.setNormalizedHealth();
-                    CustomBossMegaConsumer.setName(customBossEntity.getLivingEntity(), customBossEntity, customBossEntity.level);
+                    if (!customBossEntity.refreshScriptedName())
+                        CustomBossMegaConsumer.setName(customBossEntity.getLivingEntity(), customBossEntity, customBossEntity.level);
                 }
             }
         }.runTaskTimer(MetadataHandler.PLUGIN, 20 * 5L, 20 * 5L);
@@ -174,14 +199,31 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
         if (dynamicLevelUpdater != null)
             dynamicLevelUpdater.cancel();
         dynamicLevelBossEntities.clear();
+        for (CustomBossEntity customBossEntity : new HashSet<>(trackableCustomBosses)) {
+            try {
+                customBossEntity.removeTracking();
+            } catch (RuntimeException exception) {
+                MetadataHandler.PLUGIN.getLogger().log(
+                        Level.WARNING,
+                        "Failed to remove a boss tracking bar during shutdown",
+                        exception);
+            }
+        }
         trackableCustomBosses.clear();
     }
 
     @Override
     public void setSummoningEntity(EliteEntity summoningEntity) {
         this.summoningEntity = summoningEntity;
+        inheritEventCombat(summoningEntity);
         if (summoningEntity instanceof CustomBossEntity)
             this.emPackage = ((CustomBossEntity) summoningEntity).emPackage;
+    }
+
+    /** Also used by scripted spawns and mounts that do not share the summoner's cleanup lifetime. */
+    public void inheritEventCombat(EliteEntity source) {
+        if (source instanceof CustomBossEntity boss && boss.eventCombat && boss.isScaledCombat())
+            eventCombat = true;
     }
 
     /**
@@ -196,7 +238,9 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
             normalizedCombat = phaseBossEntity.getPhase1Config().isNormalizedCombat();
         if (MobCombatSettingsConfig.isNormalizeRegionalBosses() && this instanceof RegionalBossEntity)
             normalizedCombat = true;
-        scaledCombat = customBossesConfigFields.isScaledCombat();
+        scaledCombatOverride = customBossesConfigFields.getScaledCombatOverride();
+        if (eventCombat && scaledCombatOverride == null && phaseBossEntity != null)
+            scaledCombatOverride = phaseBossEntity.getPhase1Config().getScaledCombatOverride();
         super.setDamageMultiplier(customBossesConfigFields.getDamageMultiplier());
         super.setHealthMultiplier(customBossesConfigFields.getHealthMultiplier());
         super.setEliteLoot(customBossesConfigFields.isDropsEliteMobsLoot());
@@ -248,40 +292,58 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     }
 
     public void spawn(boolean silent) {
+        spawn(SpawnLifecycle.fromSilentFlag(silent));
+    }
+
+    protected void spawn(SpawnLifecycle.Context spawnContext) {
+        spawn(spawnContext, null);
+    }
+
+    /** Native Minds provide the body; configuration and spawn lifecycle remain owned here. */
+    public void spawnWithBody(Location location,
+                              java.util.function.Function<java.util.function.Consumer<LivingEntity>, LivingEntity> bodyFactory) {
+        if (exists()) throw new IllegalStateException("Custom boss is already spawned");
+        this.spawnLocation = location.clone();
+        this.persistentLocation = location.clone();
+        spawn(SpawnLifecycle.fromSilentFlag(true), java.util.Objects.requireNonNull(bodyFactory));
+    }
+
+    private void spawn(SpawnLifecycle.Context spawnContext,
+                       java.util.function.Function<java.util.function.Consumer<LivingEntity>, LivingEntity> bodyFactory) {
+        if (hasSuspendedMindBody()) return;
         if (livingEntity != null && livingEntity.isValid())
             return;
 
+        Location effectiveSpawnLocation = resolveSpawnLocation();
+        if (effectiveSpawnLocation != null) persistentLocation = effectiveSpawnLocation.clone();
+
         if (isPersistent && persistentObjectHandler == null)
             persistentObjectHandler = new PersistentObjectHandler(this);
-        else if (isPersistent) persistentObjectHandler.updatePersistentLocation(spawnLocation);
+        else if (isPersistent) persistentObjectHandler.updatePersistentLocation(effectiveSpawnLocation);
 
-        if (spawnLocation == null) {
+        if (effectiveSpawnLocation == null) {
             Logger.warn("Boss " + customBossesConfigFields.getFilename() + " has a null location! This is probably due to an incorrectly configured regional location!");
             return;
         }
 
+        // Keep the persistent registration so chunk loading can retry this deferred spawn.
+        if (!isMount && !PatrolService.canMaterialize(this, effectiveSpawnLocation))
+            return;
+
         //This is a bit dumb but -1 is reserved for dynamic levels, commands can force a dynamic to spawn with a level so check that
         if (customBossesConfigFields.getLevel() == -1 && level == -1) {
             dynamicLevel = true;
-            getDynamicLevel(spawnLocation);
+            getDynamicLevel(effectiveSpawnLocation);
         }
 
-        if (ChunkLocationChecker.chunkAtLocationIsLoaded(spawnLocation) || isMount) {
-            super.livingEntity = new CustomBossMegaConsumer(this).spawn();
-            setNormalizedHealth();
-            if (super.livingEntity == null)
-                Logger.warn("Something just prevented EliteMobs from spawning a Custom Boss! More info up next.");
-        }
-        if (!exists()) {
+        // The body must use the same destination as persistence and the chunk readiness check.
+        setRespawnOverrideLocation(effectiveSpawnLocation);
+        super.livingEntity = new CustomBossMegaConsumer(this).spawn(bodyFactory);
+        if (super.livingEntity == null)
+            Logger.warn("Something just prevented EliteMobs from spawning a Custom Boss! More info up next.");
+        if (livingEntity == null || !livingEntity.isValid()) {
+            discardFailedMaterialization(livingEntity);
             existsFailureCount++;
-            //this may seem odd but not setting it to null can cause double spawn attempts as the plugin catches itself
-            //correctly as not have a valid living entity but the checks are set up in such a way that if a living entity
-            //object is referenced then trying to spawn it again is a double spawn of the same entity
-            if (super.livingEntity != null) {
-                //Under very specific chunk loading conditions mobs can double spawn. It's never incorrect to remove the living entity silently when it spawns
-                super.livingEntity.remove();
-                super.livingEntity = null;
-            }
             if (existsFailureCount > 10) {
                 if (existsFailureCount == 11) {
                     Logger.warn("EliteMobs tried and failed to spawn " + customBossesConfigFields.getFilename() + " " + existsFailureCount + "times, probably due to regional protections or third party plugin incompatibilities.");
@@ -301,10 +363,12 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
             Logger.warn("- The region was protected by a plugin (most likely)");
             Logger.warn("- The spawn was interfered with by some incompatible third party plugin");
             Logger.warn("Debug data: ");
-            Logger.warn("Chunk is loaded: " + ChunkLocationChecker.chunkAtLocationIsLoaded(spawnLocation));
-            Logger.warn("Attempted spawn location: " + spawnLocation.toString(), true);
+            Logger.warn("Chunk is loaded: " + ChunkLocationChecker.chunkAtLocationIsLoaded(effectiveSpawnLocation));
+            Logger.warn("Attempted spawn location: " + effectiveSpawnLocation, true);
             return;
         }
+
+        onBodyMaterialized();
 
         //It isn't worth initializing things that will notify players or spawn additional entities until we are certain that the boss has actually spawned
         if (livingEntity != null) {
@@ -317,12 +381,12 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
         } else
             persistentLocation = spawnLocation;
 
-        if (!silent)
-            announceSpawn();
+        SpawnLifecycle.apply(spawnContext, this::setTracking, this::spawnMessage, this::startEscapeMechanismDelay);
 
         if (summoningEntity != null)
             summoningEntity.addReinforcement(this);
 
+        cancelGlobalReinforcementTasks();
         if (spawnLocation.getWorld() != null)
             for (ElitePower elitePower : elitePowers)
                 if (elitePower instanceof CustomSummonPower)
@@ -332,6 +396,16 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                     }));
 
         CommandRunner.runCommandFromList(customBossesConfigFields.getOnSpawnCommands(), new ArrayList<>());
+    }
+
+    protected void onBodyMaterialized() {
+        if (phaseBossEntity != null) phaseBossEntity.onBodyMaterialized();
+    }
+
+    private Location resolveSpawnLocation() {
+        // Phase transitions supply a destination without moving the boss's original spawn point.
+        if (respawnOverrideLocation != null) return respawnOverrideLocation;
+        return PatrolService.materializationLocation(this).orElse(spawnLocation);
     }
 
     private void setNormalizedHealth() {
@@ -348,9 +422,10 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     @Override
     public boolean isScaledCombat() {
         // Explicit per-boss config takes priority
-        if (scaledCombat) return true;
+        if (Boolean.TRUE.equals(scaledCombatOverride)) return true;
         // Normalized combat bosses (dungeon/regional) never use scaled combat
         if (normalizedCombat) return false;
+        if (eventCombat) return scaledCombatOverride == null;
         // Fall back to parent (natural entity check)
         return super.isScaledCombat();
     }
@@ -400,50 +475,99 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
             customModel.setNameVisible(effectiveVisibility);
     }
 
-    public void announceSpawn() {
-        setTracking();
-        spawnMessage();
-        startEscapeMechanismDelay();
+    boolean isTimedEventBoss() {
+        return customSpawn != null && customSpawn.isEvent();
     }
 
-    private void setTracking() {
+    public void announceSpawn() {
+        SpawnLifecycle.apply(
+                SpawnLifecycle.Context.ANNOUNCED,
+                this::setTracking,
+                this::spawnMessage,
+                this::startEscapeMechanismDelay);
+    }
+
+    private void setTracking(boolean notifyPlayers) {
         if (customBossesConfigFields.getAnnouncementPriority() < 1 ||
                 !MobCombatSettingsConfig.isShowCustomBossLocation())
             return;
-        trackableCustomBosses.add(this);
-        if (bossTrackingBar != null) bossTrackingBar.remove();
-        bossTrackingBar = new BossTrackingBar(this);
+        // An explicitly blank spawnMessage skips the click-to-track link; tracking itself stays available.
+        bossTrackingLifecycle.activate(notifyPlayers && !customBossesConfigFields.isSilentSpawn());
+    }
+
+    public BossTrackingBar getBossTrackingBar() {
+        return bossTrackingLifecycle.current();
+    }
+
+    void removeTracking(BossTrackingBar expected) {
+        bossTrackingLifecycle.deactivate(expected);
+    }
+
+    private void removeTracking() {
+        bossTrackingLifecycle.deactivate();
     }
 
     private void spawnMessage() {
-        if (customBossesConfigFields.getSpawnMessage() == null) return;
+        // A missing spawnMessage loads as "", so blank text means there is no message to send.
+        if (customBossesConfigFields.getSpawnMessage() == null || customBossesConfigFields.getSpawnMessage().isBlank()) return;
         if (customBossesConfigFields.getAnnouncementPriority() < 1) return;
         if (getLocation() == null) return;
         if (getLocation().getWorld() == null) return;
-        if (!EventsConfig.isAnnouncementBroadcastWorldOnly())
-            Bukkit.broadcastMessage(ChatColorConverter.convert(customBossesConfigFields.getSpawnMessage()));
-        else
-            for (Player player : getLocation().getWorld().getPlayers())
-                player.sendMessage(ChatColorConverter.convert(customBossesConfigFields.getSpawnMessage()));
+        String spawnLine = ChatColorConverter.convert(customBossesConfigFields.getSpawnMessage());
+        // A boss inside a dungeon instance tells that instance's players only; every other boss keeps the
+        // server-wide line, or its world's players under announcementBroadcastWorldOnly.
+        InstancedBossAudience.send(this, spawnLine, () -> {
+            if (!EventsConfig.isAnnouncementBroadcastWorldOnly())
+                Bukkit.broadcastMessage(spawnLine);
+            else
+                for (Player player : getLocation().getWorld().getPlayers())
+                    player.sendMessage(spawnLine);
+        });
         if (customBossesConfigFields.getAnnouncementPriority() < 3) return;
         new DiscordSRVAnnouncement(ChatColorConverter.convert(customBossesConfigFields.getSpawnMessage()));
     }
 
     public void getDynamicLevel(Location bossLocation) {
-        int bossLevel = 1;
-        if (bossLocation.getWorld() != null) {
-            List<Player> players = bossLocation.getWorld().getPlayers();
-            for (Player player : players)
-                if (player.getLocation().distanceSquared(bossLocation) <= Math.pow(16L * (Bukkit.getViewDistance() + 2D), 2)) {
-                    ElitePlayerInventory playerInventory = ElitePlayerInventory.getPlayer(player);
-                    if (playerInventory == null) continue;
-                    int level = playerInventory.getNaturalMobSpawnLevel(false);
-                    if (level < bossLevel) continue;
-                    bossLevel = level;
-                }
-        }
+        getDynamicLevel(bossLocation, new DynamicLevelPass());
+    }
+
+    private void getDynamicLevel(Location location, DynamicLevelPass pass) {
         startUpdatingDynamicLevel();
-        super.setLevel(bossLevel);
+        super.setLevel(pass.highestLevel(location));
+    }
+
+    /** One synchronous update pass, never a cache spanning XP changes or reconnects. */
+    private static final class DynamicLevelPass {
+        private final double radiusSquared = Math.pow(16D * (Bukkit.getViewDistance() + 2D), 2);
+        private final Map<World, List<PlayerLevel>> playersByWorld = new HashMap<>();
+
+        private int highestLevel(Location location) {
+            if (location == null || location.getWorld() == null) return 1;
+            List<PlayerLevel> players = playersByWorld.computeIfAbsent(location.getWorld(), world ->
+                    world.getPlayers().stream().map(PlayerLevel::new).toList());
+            int level = 1;
+            for (PlayerLevel player : players)
+                if (player.location.distanceSquared(location) <= radiusSquared)
+                    level = Math.max(level, player.level());
+            return level;
+        }
+    }
+
+    private static final class PlayerLevel {
+        private final Player player;
+        private final Location location;
+        private Integer level;
+        private PlayerLevel(Player player) {
+            this.player = player;
+            this.location = player.getLocation();
+        }
+        private int level() {
+            if (level == null) {
+                ElitePlayerInventory inventory = ElitePlayerInventory.getPlayer(player);
+                level = inventory == null ? 0 : inventory.getNaturalMobSpawnLevel(false);
+            }
+            return level;
+        }
     }
 
     /**
@@ -486,13 +610,14 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     }
 
     private void startEscapeMechanismDelay() {
+        if (escapeMechanism != null) Bukkit.getScheduler().cancelTask(escapeMechanism);
         escapeMechanism = CustomBossEscapeMechanism.startEscape(customBossesConfigFields.getTimeout(), this);
     }
 
     private void cullReinforcements(boolean cullGlobal) {
         if (cullGlobal)
-            globalReinforcementEntities.forEach(customBossEntity -> customBossEntity.remove(RemovalReason.REINFORCEMENT_CULL));
-        for (CustomBossEntity customBossEntity : eliteReinforcementEntities)
+            new ArrayList<>(globalReinforcementEntities).forEach(customBossEntity -> customBossEntity.remove(RemovalReason.REINFORCEMENT_CULL));
+        for (CustomBossEntity customBossEntity : new ArrayList<>(eliteReinforcementEntities))
             if (customBossEntity != null)
                 customBossEntity.remove(RemovalReason.REINFORCEMENT_CULL);
         for (Entity entity : nonEliteReinforcementEntities)
@@ -500,22 +625,39 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                 entity.remove();
 
         if (cullGlobal)
-            globalReinforcements.clear();
+            globalReinforcementEntities.clear();
         eliteReinforcementEntities.clear();
         nonEliteReinforcementEntities.clear();
+    }
+
+    private void cancelGlobalReinforcementTasks() {
+        for (BukkitTask task : globalReinforcements)
+            if (task != null) task.cancel();
+        globalReinforcements.clear();
     }
 
     @Override
     public Location getLocation() {
         if (getLivingEntity() != null) return getLivingEntity().getLocation();
-        else return persistentLocation;
+        return PatrolService.logicalLocation(this).orElse(persistentLocation);
     }
 
     @Override
     public Location getPersistentLocation() {
+        if (respawnOverrideLocation != null) return respawnOverrideLocation;
+        Location patrolLocation = PatrolService.materializationLocation(this).orElse(null);
+        if (patrolLocation != null) return patrolLocation;
         if (persistentLocation == null && getLocation() != null) persistentLocation = getLocation();
         if (persistentLocation == null && spawnLocation != null) persistentLocation = spawnLocation;
         return persistentLocation;
+    }
+
+    /** Updates persistence without changing the authored route origin. */
+    public void updatePersistentLocation(Location location) {
+        if (location == null) return;
+        persistentLocation = location.clone();
+        if (persistentObjectHandler != null)
+            persistentObjectHandler.updatePersistentLocation(persistentLocation);
     }
 
     public String getWorldName() {
@@ -528,8 +670,16 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     }
 
     public void resetLivingEntity(LivingEntity livingEntity, CreatureSpawnEvent.SpawnReason spawnReason) {
-        super.setLivingEntity(livingEntity, spawnReason);
         new CustomBossMegaConsumer(this).applyBossFeatures(livingEntity);
+        super.setLivingEntity(livingEntity, spawnReason);
+    }
+
+    void discardFailedMaterialization(LivingEntity body) {
+        try {
+            discardSpawnBody(body);
+        } finally {
+            customModel = null;
+        }
     }
 
     @Override
@@ -538,11 +688,24 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     }
 
     @Override
+    public double getEncounterMaxHealth() {
+        return phaseBossEntity == null ? super.getEncounterMaxHealth() : phaseBossEntity.getEncounterMaxHealth();
+    }
+
+    @Override
+    public void clearDamagers() {
+        super.clearDamagers();
+        // Damage counted from zero again is measured from the current phase, not the phases already behind it.
+        if (phaseBossEntity != null) phaseBossEntity.forgetFinishedPhases();
+    }
+
+    @Override
     public void fullHeal() {
         if (this instanceof InstancedBossEntity) {
             return;
         }
         if (phaseBossEntity == null || phaseBossEntity.isInFirstPhase()) {
+            if (phaseBossEntity != null) phaseBossEntity.resetToFirstPhase();
             super.fullHeal();
             return;
         }
@@ -554,6 +717,11 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
     public void remove(RemovalReason removalReason) {
         beginRemovalCall();
         try {
+            cancelGlobalReinforcementTasks();
+            if (mountAttachmentTask != null) {
+                mountAttachmentTask.cancel();
+                mountAttachmentTask = null;
+            }
             dynamicLevelBossEntities.remove(this);
             if (livingEntity != null) persistentLocation = livingEntity.getLocation();
             //Remove the living entity
@@ -576,6 +744,7 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                         removalReason.equals(RemovalReason.SHUTDOWN) ||
                         removalReason.equals(RemovalReason.ARENA_RESET) ||
                         removalReason.equals(RemovalReason.REMOVE_COMMAND) ||
+                        removalReason.equals(RemovalReason.REINFORCEMENT_CULL) ||
                         removalReason.equals(RemovalReason.WORLD_UNLOAD) && this instanceof InstancedBossEntity;
 
         if (!isPersistent) bossInstanceEnd = true;
@@ -590,31 +759,28 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
                 persistentObjectHandler.remove();
                 persistentObjectHandler = null;
             }
-            if (bossTrackingBar != null)
-                bossTrackingBar.remove();
-            if (!removalReason.equals(RemovalReason.SHUTDOWN) &&
+            removeTracking();
+            //The reset readies this object for its next spawn. Once a shutdown or /em reload starts, no boss object
+            //spawns again, whatever the removal reason (dungeon teardown removes with WORLD_UNLOAD, culls with
+            //REINFORCEMENT_CULL), and rebuilding the phase 1 powers would schedule their tasks on a disabled plugin.
+            if (!MetadataHandler.shutdownRequested &&
+                    !removalReason.equals(RemovalReason.SHUTDOWN) &&
                     !removalReason.equals(RemovalReason.DEATH) &&
                     !removalReason.equals(RemovalReason.ARENA_RESET))
                 if (phaseBossEntity != null)
                     phaseBossEntity.silentReset();
-            globalReinforcements.forEach((bukkitTask -> {
-                if (bukkitTask != null)
-                    bukkitTask.cancel();
-            }));
-            globalReinforcements.clear();
-            if (!removalReason.equals(RemovalReason.REINFORCEMENT_CULL)) {
-                if (summoningEntity != null)
-                    summoningEntity.removeReinforcement(this);
-                if (customSpawn != null)
-                    customSpawn.setKeepTrying(false);
-            }
+            if (summoningEntity != null)
+                summoningEntity.removeReinforcement(this);
+            if (customSpawn != null)
+                customSpawn.setKeepTrying(false);
 
             if (customBossesConfigFields.isCullReinforcements()) cullReinforcements(true);
+            else for (CustomBossEntity pending : new ArrayList<>(globalReinforcementEntities))
+                if (!pending.exists()) pending.remove(RemovalReason.REINFORCEMENT_CULL);
 
         } else if (removalReason.equals(RemovalReason.CHUNK_UNLOAD) || removalReason.equals(RemovalReason.WORLD_UNLOAD)) {
             //Cancel boss tracking bar to prevent task leak and potential NPE from stale world references
-            if (bossTrackingBar != null)
-                bossTrackingBar.remove();
+            removeTracking();
             //when bosses get removed due to chunk unloads and are persistent they should remain stored
             if (persistentObjectHandler != null)
                 persistentObjectHandler.updatePersistentLocation(getPersistentLocation());
@@ -630,8 +796,14 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
 
     @Override
     public void chunkLoad() {
-        respawnOverrideLocation = persistentLocation;
-        spawn(true);
+        restorePersistedSpawn(SpawnLifecycle.Context.SILENT);
+    }
+
+    protected final void restorePersistedSpawn(SpawnLifecycle.Context spawnContext) {
+        Objects.requireNonNull(spawnContext, "context");
+        if (respawnOverrideLocation == null)
+            setRespawnOverrideLocation(PatrolService.materializationLocation(this).orElse(persistentLocation));
+        spawn(spawnContext);
     }
 
     @Override
@@ -655,16 +827,35 @@ public class CustomBossEntity extends EliteEntity implements Listener, Persisten
             spawnLocation.setWorld(world);
         if (persistentLocation != null)
             persistentLocation.setWorld(world);
-        if (spawnLocation == null || spawnLocation.getWorld() == null) return;
+        if (respawnOverrideLocation != null)
+            respawnOverrideLocation.setWorld(world);
+        Location effectiveLocation = resolveSpawnLocation();
+        if (effectiveLocation == null || effectiveLocation.getWorld() == null) return;
         //Deliberately mirrors WormholeEntry: leave unloaded chunks to the ChunkLoadEvent path rather than letting
         //spawn() fail and log a protection/incompatibility warning for a chunk that simply is not there yet.
-        if (!ChunkLocationChecker.chunkAtLocationIsLoaded(spawnLocation)) return;
+        if (!PatrolService.canMaterialize(this, effectiveLocation)) return;
         chunkLoad();
     }
 
     @Override
     public void worldUnload() {
         remove(RemovalReason.WORLD_UNLOAD);
+        //Mirror of worldLoad's setWorld(world): while the world is unloaded the stored locations
+        //keep coordinates only, so the unloaded ServerLevel can actually be garbage collected —
+        //regional bosses stay tracked across world reloads and pinned their old world otherwise.
+        if (spawnLocation != null) spawnLocation.setWorld(null);
+        if (persistentLocation != null) persistentLocation.setWorld(null);
+        if (respawnOverrideLocation != null) respawnOverrideLocation.setWorld(null);
+    }
+
+    /**
+     * Adds the persistent location to the world references checked when a world unloads:
+     * bosses waiting out a chunk unload hold their last position through it.
+     */
+    @Override
+    public boolean referencesWorld(org.bukkit.World world) {
+        if (super.referencesWorld(world)) return true;
+        return persistentLocation != null && world.equals(persistentLocation.getWorld());
     }
 
     public static class CustomBossEntityEvents implements Listener {

@@ -67,11 +67,17 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
     @Getter
     private static String bossLocationMessage;
     @Getter
+    private static String timedEventLocationHint;
+    @Getter
+    private static List<String> timedEventDirections;
+    @Getter
     private static List<String> commandsOnDeath;
     @Getter
     private static String bossKillParticipationMessage;
     @Getter
     private static boolean regenerateCustomBossHealthOnCombatEnd;
+    @Getter
+    private static int combatEndOutOfRangeSeconds;
     @Getter
     private static String defaultOtherWorldBossLocationMessage;
     @Getter
@@ -127,8 +133,6 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
     @Getter
     private static double bossBarHealthMultiplierThreshold;
     @Getter
-    private static double proximityBossBarHealthMultiplierThreshold;
-    @Getter
     private static int combatDisplayTimeoutSeconds;
     @Getter
     private static boolean useFixedHealthBarSize;
@@ -162,6 +166,10 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
         super("MobCombatSettings.yml");
     }
 
+    public MobCombatSettingsConfig(java.io.File file) {
+        super(file);
+    }
+
     public static void toggleNaturalMobSpawning(boolean enabled) {
         doNaturalMobSpawning = enabled;
         instance.fileConfiguration.set("doNaturalEliteMobSpawning", enabled);
@@ -185,6 +193,9 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
     @Override
     public void initializeValues() {
         instance = this;
+        // Proximity-based boss-bar admission no longer exists. Remove the retired key so the
+        // generated configuration does not advertise a setting that cannot affect behavior.
+        fileConfiguration.set("proximityBossBarHealthMultiplierThreshold", null);
         doNaturalMobSpawning = ConfigurationEngine.setBoolean(
                 List.of("Sets if naturally spawned elites will spawn. Note: event mobs like the zombie king are not naturally spawned elites! You will have to disable events if you want to disable event bosses."),
                 fileConfiguration, "doNaturalEliteMobSpawning", true);
@@ -269,6 +280,16 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
         bossLocationMessage = ConfigurationEngine.setString(
                 List.of("Sets the message sent to players to track a boss location."),
                 file, fileConfiguration, "bossLocationMessage", "&7[EM] &2[Click to track!]", true);
+        timedEventLocationHint = ConfigurationEngine.setString(
+                List.of("Adds the boss name, distance in blocks and compass direction to the tracking prompt for timed events.",
+                        "Use $name, $distance and $direction. Leave blank to show only bossLocationMessage."),
+                file, fileConfiguration, "timedEventLocationHint", "&r$name &7(&f$distance &7blocks, &f$direction&7)", true);
+        List<String> directions = List.of("north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest",
+                "above", "below", "here");
+        timedEventDirections = ConfigurationEngine.setList(
+                List.of("Labels for $direction, clockwise from north in 45 degree steps, followed by above, below and here."),
+                file, fileConfiguration, "timedEventDirections", directions, true);
+        if (timedEventDirections.size() != directions.size()) timedEventDirections = directions;
         //Accepts placeholders $players, $level and $name
         commandsOnDeath = ConfigurationEngine.setList(
                 List.of("Sets the commands that run when an elite dies. Valid placeholders are:", "$level for the level of the boss", "$name for the name of the boss", "$players will make the command run for each player that participated in the kill. As an example, if Bob and Steve killed a boss, 'broadcast $players killed the boss!' will run 'bob killed the boss' and 'steve killed the boss!'"),
@@ -280,6 +301,14 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
         regenerateCustomBossHealthOnCombatEnd = ConfigurationEngine.setBoolean(
                 List.of("Sets if bosses regenerate health when they go out of combat. Strongly recommended."),
                 fileConfiguration, "regenerateCustomBossHealthOnCombatEnd", true);
+        // 10 s lets a player close the gap an enderman teleport, a knockback or kiting opens (a sprinting player
+        // covers a 30-block follow range in about 6 s) while an abandoned boss still resets soon after.
+        combatEndOutOfRangeSeconds = ConfigurationEngine.setInt(
+                List.of("Sets how many seconds in a row no player may be within an elite's follow range before the elite leaves combat.",
+                        "Leaving combat is what heals bosses when regenerateCustomBossHealthOnCombatEnd is true, so a short gap",
+                        "(an enderman teleport, a knockback, a player kiting) no longer resets a fight that is still going.",
+                        "Set to 1 or less to end combat at the first once-a-second check that finds nobody in range."),
+                fileConfiguration, "combatEndOutOfRangeSeconds", 10);
         defaultOtherWorldBossLocationMessage = ConfigurationEngine.setString(
                 List.of("Sets the message sent to players that are trying to track bosses currently in a different world."),
                 file, fileConfiguration, "defaultOtherWorldBossLocationMessage", "$name: In different world!", true);
@@ -357,12 +386,12 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
                         "Default of 0.2 matches vanilla: Resistance I = 20% reduction, Resistance V = 100% reduction (immune)."),
                 fileConfiguration, "resistanceDamageMultiplierV2", 0.2);
         strengthDamageMultiplier = ConfigurationEngine.setDouble(
-                List.of("Sets the bonus damage per strength level applied to player damage against elites.",
+                List.of("Sets the outgoing damage bonus per strength level for players and elites.",
                         "Strength I = + (1 * this value), Strength II = + (2 * this value), etc.",
                         "Default of 0.2 means Strength I = +20% damage."),
                 fileConfiguration, "strengthDamageMultiplierV2", 0.2);
         weaknessDamageMultiplier = ConfigurationEngine.setDouble(
-                List.of("Sets the damage penalty per weakness level applied to player damage against elites.",
+                List.of("Sets the outgoing damage penalty per weakness level for players and elites.",
                         "Weakness I = - (1 * this value), Weakness II = - (2 * this value), etc.",
                         "Default of 0.2 means Weakness I = -20% damage."),
                 fileConfiguration, "weaknessDamageMultiplierV2", 0.2);
@@ -377,19 +406,16 @@ public class MobCombatSettingsConfig extends ConfigurationFile {
                 List.of("Sets if numeric health values (current/max) will be displayed above the visual health bars."),
                 fileConfiguration, "displayNumericHealth", true);
         displayBossBarForHighMultiplier = ConfigurationEngine.setBoolean(
-                List.of("Sets if boss bars (at the top of the screen) will be displayed for bosses with health multiplier above the threshold."),
+                List.of("Sets if boss bars (at the top of the screen) will be displayed while eligible bosses actively target a player."),
                 fileConfiguration, "displayBossBarForHighMultiplier", true);
         bossBarHealthMultiplierThreshold = ConfigurationEngine.setDouble(
                 List.of("Sets the health multiplier threshold above which boss bars will be displayed when entering combat.",
-                        "Bosses with a health multiplier greater than this value will show boss bars to players in combat."),
+                        "Bosses with a health multiplier greater than this value show a boss bar only to their current target."),
                 fileConfiguration, "bossBarHealthMultiplierThreshold", 1.0);
-        proximityBossBarHealthMultiplierThreshold = ConfigurationEngine.setDouble(
-                List.of("Sets the health multiplier threshold above which boss bars will be displayed to nearby players (within 30 blocks).",
-                        "Bosses with a health multiplier of this value or greater will show boss bars even without combat engagement."),
-                fileConfiguration, "proximityBossBarHealthMultiplierThreshold", 9.0);
         combatDisplayTimeoutSeconds = ConfigurationEngine.setInt(
-                List.of("Sets how many seconds after the last combat action the health display will remain visible.",
-                        "After this time, the visual health bars and boss bars will disappear."),
+                List.of("Sets how many seconds after the last combat action the overhead visual and numeric health displays remain visible.",
+                        "Top-of-screen boss bars (at most 3 per player) show the boss targeting a player who has none,",
+                        "then bosses the player damaged or was damaged by within this many seconds."),
                 fileConfiguration, "combatDisplayTimeoutSeconds", 30);
         useFixedHealthBarSize = ConfigurationEngine.setBoolean(
                 List.of("Sets if the health bar should always be a fixed size (10 bars) regardless of boss health multiplier.",

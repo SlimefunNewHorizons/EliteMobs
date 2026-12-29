@@ -4,9 +4,9 @@ import com.magmaguy.elitemobs.MetadataHandler;
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.utils.BossBarOrderManager;
+import com.magmaguy.elitemobs.utils.LegacyChat;
 import com.magmaguy.elitemobs.wormhole.WormholeNavigation;
 import net.md_5.bungee.api.chat.ClickEvent;
-import net.md_5.bungee.api.chat.ComponentBuilder;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
@@ -15,7 +15,6 @@ import org.bukkit.boss.BarColor;
 import org.bukkit.boss.BarFlag;
 import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scheduler.BukkitTask;
@@ -23,21 +22,15 @@ import org.bukkit.scheduler.BukkitTask;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Boss tracking bar for location-based boss tracking.
  * This shows boss location and distance information to players who are tracking the boss.
  * For health-based boss bars, see {@link com.magmaguy.elitemobs.combatsystem.displays.BossHealthDisplay}
  */
-public class BossTrackingBar {
+public class BossTrackingBar implements BossTrackingLifecycle.Handle {
     private static final String DEFAULT_LOCATION_MESSAGE = "$name: $distance blocks away!";
-    private static final double NEARBY_RANGE = 30;
-    // Bars are only removed once a player is well past the range they were added at
-    // (hysteresis) — adding and removing at the same distance made bars flicker and
-    // re-stack for players hovering near the boundary.
-    private static final double NEARBY_BAR_REMOVAL_RANGE = NEARBY_RANGE + 6;
-    // Squared copy so the removal check can use distanceSquared and skip the sqrt per player per cycle.
-    private static final double NEARBY_BAR_REMOVAL_RANGE_SQUARED = NEARBY_BAR_REMOVAL_RANGE * NEARBY_BAR_REMOVAL_RANGE;
 
     private final CustomBossEntity customBossEntity;
     private final Map<Player, BossBar> bossBars = new HashMap<>();
@@ -47,19 +40,52 @@ public class BossTrackingBar {
     public BossTrackingBar(CustomBossEntity customBossEntity) {
         this.customBossEntity = customBossEntity;
         start();
-        sendLocation();
     }
 
-    private void sendLocation() {
+    @Override
+    public void notifyPlayers() {
         Location bossLoc = customBossEntity.getLocation();
         if (bossLoc == null || bossLoc.getWorld() == null) return;
+        String prompt = MobCombatSettingsConfig.getBossLocationMessage();
+        if (prompt == null || prompt.isBlank()) return;
+        String hint = customBossEntity.isTimedEventBoss() ? MobCombatSettingsConfig.getTimedEventLocationHint() : null;
+        String name = customBossEntity.getName();
+        if (name == null || name.isBlank()) name = MobCombatSettingsConfig.getFallbackBossBarName();
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (!player.getWorld().equals(bossLoc.getWorld())) continue;
-            TextComponent interactiveMessage = new TextComponent(MobCombatSettingsConfig.getBossLocationMessage());
-            interactiveMessage.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/elitemobs track boss " + customBossEntity.getEliteUUID()));
-            interactiveMessage.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder(DefaultConfig.getTrackMessage().replace("$name", customBossEntity.getName())).create()));
-            player.spigot().sendMessage(interactiveMessage);
+            String message = prompt;
+            if (hint != null && !hint.isBlank()) {
+                Location from = player.getLocation();
+                message += " " + hint.replace("$distance", Integer.toString((int) from.distance(bossLoc)))
+                        .replace("$direction", directionFrom(from, bossLoc))
+                        .replace("$name", name);
+            }
+            player.spigot().sendMessage(trackingPrompt(message,
+                    DefaultConfig.getTrackMessage().replace("$name", name), customBossEntity.getEliteUUID()));
         }
+    }
+
+    /**
+     * The chat line that offers to track a boss. Both texts can hold the boss's name, which can be a
+     * gradient, so they go through {@link LegacyChat}: the client does not read hex colours in a
+     * component's text and showed such a name in red, blue and yellow letters.
+     */
+    static TextComponent trackingPrompt(String message, String hover, UUID bossId) {
+        TextComponent prompt = LegacyChat.component(message);
+        prompt.setClickEvent(new ClickEvent(ClickEvent.Action.RUN_COMMAND, "/elitemobs track boss " + bossId));
+        prompt.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, LegacyChat.hoverText(hover)));
+        return prompt;
+    }
+
+    private static String directionFrom(Location from, Location target) {
+        if (from.getBlockX() == target.getBlockX() && from.getBlockZ() == target.getBlockZ()) {
+            int vertical = Integer.compare(target.getBlockY(), from.getBlockY());
+            return MobCombatSettingsConfig.getTimedEventDirections().get(vertical > 0 ? 8 : vertical < 0 ? 9 : 10);
+        }
+        // Minecraft north is -Z and east is +X. Round to the nearest eighth of a turn clockwise from north.
+        double bearing = Math.atan2(target.getX() - from.getX(), from.getZ() - target.getZ());
+        int octant = Math.floorMod((int) Math.round(bearing / (Math.PI / 4)), 8);
+        return MobCombatSettingsConfig.getTimedEventDirections().get(octant);
     }
 
     public void addTrackingPlayer(Player player) {
@@ -67,10 +93,11 @@ public class BossTrackingBar {
             remove();
             return;
         }
-        if (!trackingPlayers.contains(player))
-            trackingPlayers.add(player);
-        else
-            trackingPlayers.remove(player);
+        if (trackingPlayers.contains(player)) {
+            removeTrackingPlayer(player);
+            return;
+        }
+        trackingPlayers.add(player);
     }
 
     public void removeTrackingPlayer(Player player) {
@@ -80,12 +107,16 @@ public class BossTrackingBar {
     }
 
     public void remove() {
+        customBossEntity.removeTracking(this);
+    }
+
+    @Override
+    public void dispose() {
         bossBars.forEach((player, bossBar) -> BossBarOrderManager.hide(player, bossBar));
         bossBars.clear();
         trackingPlayers.clear();
         if (bossBarUpdater != null)
             bossBarUpdater.cancel();
-        CustomBossEntity.trackableCustomBosses.remove(customBossEntity);
     }
 
     /**
@@ -153,29 +184,15 @@ public class BossTrackingBar {
                     return;
                 }
 
-                //Tracking players always get a bar; nearby players get one while close
-                HashSet<Player> playersWithBars = new HashSet<>(trackingPlayers);
-                if (customBossEntity.isValid())
-                    for (Entity entity : customBossEntity.getLivingEntity().getNearbyEntities(NEARBY_RANGE, NEARBY_RANGE, NEARBY_RANGE))
-                        if (entity instanceof Player player)
-                            playersWithBars.add(player);
-
-                for (Player player : playersWithBars) {
-                    if (!player.isOnline()) continue;
+                trackingPlayers.removeIf(player -> !player.isOnline());
+                for (Player player : new HashSet<>(trackingPlayers)) {
                     if (!bossBars.containsKey(player)) createBossBar(player);
                     else updateBossBar(player, bossBars.get(player));
                 }
 
-                //Remove bars only for players that are offline, in another world, or well
-                //past the add range — never for players merely absent from trackingPlayers,
-                //which used to destroy and recreate every nearby player's bar each cycle
-                //and made the client re-stack all bars constantly
                 bossBars.entrySet().removeIf(entry -> {
                     Player player = entry.getKey();
-                    if (player.isOnline() && trackingPlayers.contains(player)) return false;
-                    boolean shouldRemove = !player.isOnline()
-                            || !player.getWorld().equals(bossLocation.getWorld())
-                            || player.getLocation().distanceSquared(bossLocation) > NEARBY_BAR_REMOVAL_RANGE_SQUARED;
+                    boolean shouldRemove = !player.isOnline() || !trackingPlayers.contains(player);
                     if (shouldRemove) BossBarOrderManager.hide(player, entry.getValue());
                     return shouldRemove;
                 });

@@ -246,8 +246,34 @@ public class GamblingConfig extends ConfigurationFile {
     private static String slotsNoMatchTitle;
     @Getter
     private static String slotsLostPrefix;
+    @Getter
+    private static String slotsSpinAgainButtonText;
+    @Getter
+    private static String slotsSpinAgainClickLore;
+    @Getter
+    private static String slotsSpinAgainBetLore;
+    @Getter
+    private static String slotsSymbolCherry;
+    @Getter
+    private static String slotsSymbolLemon;
+    @Getter
+    private static String slotsSymbolOrange;
+    @Getter
+    private static String slotsSymbolBell;
+    @Getter
+    private static String slotsSymbolBar;
+    @Getter
+    private static String slotsSymbolSeven;
 
     // ---- HigherLower strings ----
+    @Getter
+    private static String higherLowerCardJack;
+    @Getter
+    private static String higherLowerCardQueen;
+    @Getter
+    private static String higherLowerCardKing;
+    @Getter
+    private static String higherLowerCardAce;
     @Getter
     private static String higherLowerCardValueLabel;
     @Getter
@@ -409,6 +435,16 @@ public class GamblingConfig extends ConfigurationFile {
         super("GamblingSettings.yml");
     }
 
+    private boolean hasScalarCoinFlipSettings() {
+        return fileConfiguration.contains("payouts.coinFlip")
+                && !fileConfiguration.isConfigurationSection("payouts.coinFlip");
+    }
+
+    @Override
+    public void saveDefaults() {
+        if (!hasScalarCoinFlipSettings()) super.saveDefaults();
+    }
+
     @Override
     public void initializeValues() {
         // General settings
@@ -462,26 +498,37 @@ public class GamblingConfig extends ConfigurationFile {
         blackjackPayoutBlackjack = requireNonNegativeFinite(
                 "payouts.blackjack.blackjack", blackjackPayoutBlackjack, 2.5);
 
-        coinFlipPayout = ConfigurationEngine.setDouble(
-                List.of("Payout multiplier for winning a coin flip.",
-                        "Set below 2.0 for house edge (1.9 = 5% house edge)."),
-                fileConfiguration, "payouts.coinFlip", 1.9);
-        coinFlipPayout = requireNonNegativeFinite("payouts.coinFlip", coinFlipPayout, 1.9);
+        if (hasScalarCoinFlipSettings()) {
+            gamblingEnabled = false;
+            coinFlipPayout = 1.9;
+            coinFlipEdgeChance = 0.01;
+            coinFlipEdgePayout = 5.0;
+            Logger.warn("GamblingSettings.yml: replace the scalar payouts.coinFlip with a section containing normal: "
+                    + fileConfiguration.get("payouts.coinFlip")
+                    + ", edgeChance: 0.01 and edgePayout: 5.0. Gambling is disabled until corrected; the file was not changed.");
+        } else {
+            coinFlipPayout = ConfigurationEngine.setDouble(
+                    List.of("Payout multiplier for winning a coin flip.",
+                            "Set below 2.0 for house edge (1.9 = 5% house edge)."),
+                    fileConfiguration, "payouts.coinFlip.normal", 1.9);
+            coinFlipPayout = requireNonNegativeFinite("payouts.coinFlip.normal", coinFlipPayout, 1.9);
 
-        coinFlipEdgeChance = ConfigurationEngine.setDouble(
-                List.of("Chance (0.0 to 1.0) for the coin to land on its edge (bonus win).",
-                        "Default 0.01 = 1% chance. Set to 0.0 to disable the edge mechanic."),
-                fileConfiguration, "payouts.coinFlip.edgeChance", 0.01);
-        coinFlipEdgeChance = requireProbability(
-                "payouts.coinFlip.edgeChance", coinFlipEdgeChance, 0.01);
+            coinFlipEdgeChance = ConfigurationEngine.setDouble(
+                    List.of("Chance (0.0 to 1.0) for the coin to land on its edge (bonus win).",
+                            "Default 0.01 = 1% chance. Set to 0.0 to disable the edge mechanic."),
+                    fileConfiguration, "payouts.coinFlip.edgeChance", 0.01);
+            coinFlipEdgeChance = requireProbability(
+                    "payouts.coinFlip.edgeChance", coinFlipEdgeChance, 0.01);
 
-        coinFlipEdgePayout = ConfigurationEngine.setDouble(
-                List.of("Payout multiplier when the coin lands on its edge.",
-                        "Combined with the edge chance and normal payout, this determines the overall house edge.",
-                        "With 1% edge chance and 1.9x normal payout: 5.0x edge = ~1% house edge, 10.0x edge = ~4% player edge."),
-                fileConfiguration, "payouts.coinFlip.edgePayout", 5.0);
-        coinFlipEdgePayout = requireNonNegativeFinite(
-                "payouts.coinFlip.edgePayout", coinFlipEdgePayout, 5.0);
+            coinFlipEdgePayout = ConfigurationEngine.setDouble(
+                    List.of("Payout multiplier when the coin lands on its edge.",
+                            "Combined with the edge chance and normal payout, this determines the overall house edge.",
+                            "With 1% edge chance and 1.9x normal payout: 5.0x edge = ~1% house edge, 10.0x edge = ~4% player edge."),
+                    fileConfiguration, "payouts.coinFlip.edgePayout", 5.0);
+            coinFlipEdgePayout = requireNonNegativeFinite(
+                    "payouts.coinFlip.edgePayout", coinFlipEdgePayout, 5.0);
+
+        }
 
         higherLowerMultiplier = ConfigurationEngine.setDouble(
                 List.of("Multiplier applied to the bet for each correct guess in Higher/Lower.",
@@ -891,7 +938,61 @@ public class GamblingConfig extends ConfigurationFile {
                 List.of("Prefix before the lost amount. Amount and 'coins' are appended."),
                 file, fileConfiguration, "slots.lostPrefix", "&7You lost &c", true);
 
+        slotsSpinAgainButtonText = ConfigurationEngine.setString(
+                List.of("Name of the button that starts another spin with the same bet once a spin is over."),
+                file, fileConfiguration, "slots.spinAgainButton", "&a&lSPIN AGAIN", true);
+
+        slotsSpinAgainClickLore = ConfigurationEngine.setString(
+                List.of("Lore on the spin again button."),
+                file, fileConfiguration, "slots.spinAgainClickLore", "&7Click to spin again!", true);
+
+        slotsSpinAgainBetLore = ConfigurationEngine.setString(
+                List.of("Lore on the spin again button showing the bet.",
+                        "$amount is the bet and $currency the currency word."),
+                file, fileConfiguration, "slots.spinAgainBetLore", "&7Bet: &6$amount $currency", true);
+
+        slotsSymbolCherry = ConfigurationEngine.setString(
+                List.of("Name of the most common reel symbol.",
+                        "Reels above and below the payline replace its first colour code with dark grey."),
+                file, fileConfiguration, "slots.symbols.cherry", "&cCherry", true);
+
+        slotsSymbolLemon = ConfigurationEngine.setString(
+                List.of("Name of the lemon reel symbol."),
+                file, fileConfiguration, "slots.symbols.lemon", "&eLemon", true);
+
+        slotsSymbolOrange = ConfigurationEngine.setString(
+                List.of("Name of the orange reel symbol."),
+                file, fileConfiguration, "slots.symbols.orange", "&6Orange", true);
+
+        slotsSymbolBell = ConfigurationEngine.setString(
+                List.of("Name of the bell reel symbol."),
+                file, fileConfiguration, "slots.symbols.bell", "&eGolden Bell", true);
+
+        slotsSymbolBar = ConfigurationEngine.setString(
+                List.of("Name of the bar reel symbol."),
+                file, fileConfiguration, "slots.symbols.bar", "&fSilver Bar", true);
+
+        slotsSymbolSeven = ConfigurationEngine.setString(
+                List.of("Name of the rarest reel symbol, the jackpot."),
+                file, fileConfiguration, "slots.symbols.seven", "&b&lLucky 7", true);
+
         // ---- HigherLower strings ----
+        higherLowerCardJack = ConfigurationEngine.setString(
+                List.of("Name of the jack card. Number cards show their number."),
+                file, fileConfiguration, "higherLower.cardJack", "Jack", true);
+
+        higherLowerCardQueen = ConfigurationEngine.setString(
+                List.of("Name of the queen card."),
+                file, fileConfiguration, "higherLower.cardQueen", "Queen", true);
+
+        higherLowerCardKing = ConfigurationEngine.setString(
+                List.of("Name of the king card."),
+                file, fileConfiguration, "higherLower.cardKing", "King", true);
+
+        higherLowerCardAce = ConfigurationEngine.setString(
+                List.of("Name of the ace card."),
+                file, fileConfiguration, "higherLower.cardAce", "Ace", true);
+
         higherLowerCardValueLabel = ConfigurationEngine.setString(
                 List.of("Label for displaying a card's numeric value."),
                 file, fileConfiguration, "higherLower.cardValueLabel", "&7Value: &f", true);

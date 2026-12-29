@@ -1,0 +1,14 @@
+isEnabled: true
+entityType: PHANTOM
+name: "$bossLevel &5&lDragon Ancestral de Drakes"
+level: dynamic
+healthMultiplier: 7.5
+damageMultiplier: 1.9
+isPersistent: false
+followDistance: 48
+timeout: 30
+announcementPriority: 1
+powers:
+- attack_fire.yml
+- attack_lightning.yml
+- invulnerability_arrow.yml

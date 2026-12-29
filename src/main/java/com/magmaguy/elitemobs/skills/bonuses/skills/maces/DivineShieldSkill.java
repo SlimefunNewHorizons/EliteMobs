@@ -1,6 +1,7 @@
 package com.magmaguy.elitemobs.skills.bonuses.skills.maces;
 
 import com.magmaguy.elitemobs.skills.SkillType;
+import com.magmaguy.elitemobs.powers.scripts.TimedScriptStateManager;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonus;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusRegistry;
 import com.magmaguy.elitemobs.skills.bonuses.SkillBonusType;
@@ -23,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
 
     public static final String SKILL_ID = "maces_divine_shield";
-    private static final long BASE_COOLDOWN_SECONDS = 120; // 2 minutes
+    private static final double BASE_COOLDOWN_SECONDS = 120; // seconds, 0.5% shorter per skill level, never below half
     private static final int INVULN_DURATION_TICKS = 40; // 2 seconds
 
     private static final Map<UUID, Long> cooldowns = new ConcurrentHashMap<>();
@@ -37,10 +38,7 @@ public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public long getCooldownSeconds(int skillLevel) {
-        if (configFields != null && configFields.getCooldownSeconds() > 0)
-            return Math.max(1L, Math.round(configFields.calculateCooldown(skillLevel)));
-        // Reduce cooldown with level, minimum 60 seconds
-        return Math.max(60, BASE_COOLDOWN_SECONDS - (skillLevel / 2));
+        return scaledCooldown(BASE_COOLDOWN_SECONDS, skillLevel);
     }
 
     @Override
@@ -120,12 +118,7 @@ public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
         player.setHealth(Math.min(player.getMaxHealth(), 4.0)); // 2 hearts
 
         // Make temporarily invulnerable
-        player.setInvulnerable(true);
-        player.getServer().getScheduler().runTaskLater(
-            com.magmaguy.elitemobs.MetadataHandler.PLUGIN,
-            () -> player.setInvulnerable(false),
-            INVULN_DURATION_TICKS
-        );
+        TimedScriptStateManager.applyInvulnerability(this, player, true, INVULN_DURATION_TICKS);
 
         // Visual and sound effects - divine/holy theme
         player.getWorld().spawnParticle(Particle.END_ROD,
@@ -142,7 +135,6 @@ public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
         }
 
         startCooldown(player, skillLevel);
-        incrementProcCount(player);
     }
 
     @Override
@@ -152,6 +144,7 @@ public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public void removeBonus(Player player) {
+        TimedScriptStateManager.releaseProperty(this, player.getUniqueId(), "invulnerable");
         activePlayers.remove(player.getUniqueId());
         cooldowns.remove(player.getUniqueId());
     }
@@ -202,6 +195,7 @@ public class DivineShieldSkill extends SkillBonus implements CooldownSkill {
 
     @Override
     public void shutdown() {
+        TimedScriptStateManager.releaseOwner(this);
         activePlayers.clear();
         cooldowns.clear();
     }

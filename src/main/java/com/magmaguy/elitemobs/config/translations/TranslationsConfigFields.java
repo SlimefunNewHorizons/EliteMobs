@@ -5,14 +5,18 @@ import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.Logger;
 import org.bukkit.Bukkit;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -45,11 +49,15 @@ import java.util.Objects;
  * language cell is blank, so it is the shipped default's mirror, not a place anyone edits to change what players
  * see. The {@code <lang_code>} column is human-owned. Reconciliation therefore <strong>never writes the language
  * column of an existing row</strong> - it only ever refreshes {@code en}, and reports how many translations were
- * left pointing at English text that has since changed.
+ * left pointing at English text that has since changed. Only a downloaded translation update writes that column, and
+ * only where it still holds the recorded translation, or holds blank or English text where none is recorded
+ * ({@link #applyPendingUpdate}).
  */
 public class TranslationsConfigFields {
 
     private static final String TRANSLATIONS_DATA_SUFFIX = "_data.csv";
+    private static final String BEFORE_UPDATE_SUFFIX = ".csv.before-update";
+    static final String TEXT_KEY_PREFIX = "text.";
     private static final String ENGLISH_COLUMN = "en";
     /**
      * Reconciliation counters are summarised in a single console line, so only a handful of example keys are kept.
@@ -66,6 +74,9 @@ public class TranslationsConfigFields {
     private final List<String> staleSample = new ArrayList<>();
     private final List<String> handWrittenSample = new ArrayList<>();
     private final List<String> customizedSample = new ArrayList<>();
+    private final List<String> conflictingSample = new ArrayList<>();
+    private int movedTranslationCount = 0;
+    private int conflictingTranslationCount = 0;
     private TranslationCsvParser.TranslationData translationData;
     /**
      * The shipped English / shipped translation each live row was last reconciled against. Persisted to
@@ -93,6 +104,15 @@ public class TranslationsConfigFields {
      * Bumped by every reconciliation that changed something, so a pending flush can tell whether boot has settled.
      */
     private int changeGeneration = 0;
+    private final Object writeLock = new Object();
+    private volatile boolean stopped;
+    private BukkitTask pendingFlush;
+    private int writeFailures;
+    private int shapeConflictCount;
+    /**
+     * The merged translation update, deleted once the merge is saved.
+     */
+    private volatile Path appliedUpdate;
 
     public TranslationsConfigFields() {
         // Parse language name from config (e.g., "french" or "french.yml" -> "french")
@@ -121,6 +141,12 @@ public class TranslationsConfigFields {
                                            Object shippedDefault,
                                            String languageCode) {
         Object liveEnglish = live.get(key, ENGLISH_COLUMN);
+        for (String language : live.getLanguages()) {
+            Object translated = live.get(key, language);
+            if (!ENGLISH_COLUMN.equals(language) && translated != null
+                    && (translated instanceof List) != (shippedDefault instanceof List))
+                return ReconciliationOutcome.SHAPE_CONFLICT;
+        }
 
         if (liveEnglish == null) {
             //Brand new key. The shipped default is both the English and the starting point for the translator.
@@ -144,11 +170,12 @@ public class TranslationsConfigFields {
             recordTranslationBaseline(live, baseline, key, languageCode);
         }
 
-        if (Objects.equals(shippedDefault, baselineEnglish))
+        int paddingWidth = Math.max(otherLanguageWidth(live, key), otherLanguageWidth(baseline, key));
+        if (csvValuesEqual(shippedDefault, baselineEnglish, paddingWidth))
             //The overwhelming majority of keys on every boot after the first.
             return adopting ? ReconciliationOutcome.BASELINE_ADOPTED : ReconciliationOutcome.UNCHANGED;
 
-        if (!Objects.equals(liveEnglish, baselineEnglish))
+        if (!csvValuesEqual(liveEnglish, baselineEnglish, paddingWidth))
             //Someone edited the en cell after it was last reconciled. Refreshing would overwrite that edit, so the
             //whole row is left alone and reported instead. The baseline is deliberately not advanced, so the key keeps
             //being reported until a human resolves it.
@@ -159,6 +186,27 @@ public class TranslationsConfigFields {
         live.set(key, ENGLISH_COLUMN, shippedDefault);
         baseline.set(key, ENGLISH_COLUMN, shippedDefault);
         return ReconciliationOutcome.ENGLISH_REFRESHED;
+    }
+
+    private static int otherLanguageWidth(TranslationCsvParser.TranslationData data, String key) {
+        int width = 0;
+        for (String language : data.getLanguages()) {
+            if (ENGLISH_COLUMN.equals(language)) continue;
+            List<String> values = data.getList(key, language);
+            if (values != null) width = Math.max(width, values.size());
+        }
+        return width;
+    }
+
+    /** The existing rectangular CSV pads a shorter column; compare in that same representation. */
+    private static boolean csvValuesEqual(Object first, Object second, int paddingWidth) {
+        if (Objects.equals(first, second)) return true;
+        if (!(first instanceof List<?> a) || !(second instanceof List<?> b)) return false;
+        int length = Math.max(a.size(), b.size());
+        if (length > paddingWidth) return false;
+        for (int i = 0; i < length; i++)
+            if (!Objects.equals(i < a.size() ? a.get(i) : "", i < b.size() ? b.get(i) : "")) return false;
+        return true;
     }
 
     /**
@@ -245,6 +293,175 @@ public class TranslationsConfigFields {
         baselineData = loadBaseline();
         baselineData.addLanguage(ENGLISH_COLUMN);
         baselineData.addLanguage(languageCode);
+
+        applyPendingUpdate(folder);
+    }
+
+    /**
+     * Merges a translation update downloaded by {@link TranslationUpdater} into the live file, before any key registers.
+     * <p>
+     * A row takes the published translation while it still holds the translation recorded in the baseline, which is
+     * what was last shipped for it. A translation edited since it was recorded is kept and counted. A row with no
+     * recorded translation, such as text for content this server never loads, takes it only while it is blank or still
+     * its English: anything else may be a translator's work, and nothing here can tell it apart from an older download,
+     * so it is kept. Every translation the merge writes or finds already current is recorded, so an edit made after
+     * this merge is kept by the next one. The {@code en} cell follows the translation it was published with, unless it
+     * was edited by hand; registration then reconciles it with the English this build ships.
+     * Rows missing here are added, except the field-key copies of content lines, which {@link #moveLegacyRow} would
+     * remove again.
+     * <p>
+     * The update is renamed to {@code .applying} first and deleted only once the merge is saved, so a crash before that
+     * applies it again on the next start. The file as it was before the merge is kept as
+     * {@code <language>.csv.before-update}, because baselines adopted before they were tracked may hold hand edits.
+     */
+    private void applyPendingUpdate(Path folder) {
+        if (!writable || !DefaultConfig.isAutoUpdateTranslations()) return;
+        Path update = folder.resolve(languageName + TranslationUpdater.UPDATE_SUFFIX);
+        Path applying = folder.resolve(languageName + TranslationUpdater.APPLYING_SUFFIX);
+        try {
+            //A newer download supersedes one whose merge was never saved.
+            if (Files.exists(update))
+                Files.move(update, applying, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            Logger.warn("Could not apply the downloaded " + languageName + " translation update: " + e.getMessage());
+            return;
+        }
+        if (!Files.exists(applying)) return;
+        TranslationCsvParser.TranslationData published;
+        try {
+            published = TranslationCsvParser.parse(applying);
+        } catch (IOException e) {
+            Logger.warn("Discarded a downloaded " + languageName + " translation update that could not be read: " + e.getMessage());
+            deleteAppliedUpdate(applying);
+            return;
+        }
+        if (!published.getLanguages().contains(languageCode)) {
+            Logger.warn("Discarded a downloaded " + languageName + " translation update without a " + languageCode + " column.");
+            deleteAppliedUpdate(applying);
+            return;
+        }
+
+        Map<Object, Object> contentTranslations = new HashMap<>();
+        for (String key : published.getKeys())
+            if (key.startsWith(TEXT_KEY_PREFIX))
+                contentTranslations.put(published.get(key, ENGLISH_COLUMN), published.get(key, languageCode));
+
+        int updated = 0;
+        int added = 0;
+        int kept = 0;
+        int unrecordedKept = 0;
+        boolean recorded = false;
+        List<String> keptSample = new ArrayList<>();
+        for (String key : published.getKeys()) {
+            Object publishedEnglish = published.get(key, ENGLISH_COLUMN);
+            Object publishedTranslation = published.get(key, languageCode);
+            if (isMissingTranslation(publishedTranslation)) continue;
+
+            if (!translationData.hasKey(key)) {
+                if (!key.startsWith(TEXT_KEY_PREFIX) && contentTranslations.containsKey(publishedEnglish)
+                        && Objects.equals(contentTranslations.get(publishedEnglish), publishedTranslation)) continue;
+                if (publishedEnglish != null) translationData.set(key, ENGLISH_COLUMN, publishedEnglish);
+                translationData.set(key, languageCode, publishedTranslation);
+                recordDownloaded(key, publishedTranslation);
+                added++;
+                continue;
+            }
+
+            if (mixesShapes(translationData, key, publishedTranslation) || mixesShapes(baselineData, key, publishedTranslation)
+                    || (publishedEnglish != null && (publishedEnglish instanceof List) != (publishedTranslation instanceof List)))
+                continue;
+            int width = Math.max(Math.max(otherLanguageWidth(translationData, key), otherLanguageWidth(baselineData, key)),
+                    otherLanguageWidth(published, key));
+            Object liveEnglish = translationData.get(key, ENGLISH_COLUMN);
+            Object liveTranslation = translationData.get(key, languageCode);
+            Object recordedTranslation = baselineData.get(key, languageCode);
+
+            if (csvValuesEqual(liveTranslation, publishedTranslation, width)) {
+                //Already current, perhaps because someone wrote the same fix. It now counts as shipped.
+                if (recordedTranslation == null || !csvValuesEqual(recordedTranslation, publishedTranslation, width)) {
+                    recordDownloaded(key, liveTranslation);
+                    recorded = true;
+                }
+                continue;
+            }
+            if (recordedTranslation != null) {
+                if (!csvValuesEqual(liveTranslation, recordedTranslation, width)) {
+                    kept++;
+                    recordSample(keptSample, key);
+                    continue;
+                }
+            } else if (!isMissingTranslation(liveTranslation) && !csvValuesEqual(liveTranslation, liveEnglish, width)) {
+                //Nothing records where this translation came from. Left unrecorded, so a later registration adopts it
+                //as it stands, the same as before this merge.
+                unrecordedKept++;
+                continue;
+            }
+
+            translationData.set(key, languageCode, publishedTranslation);
+            Object recordedEnglish = baselineData.get(key, ENGLISH_COLUMN);
+            if (publishedEnglish != null
+                    && (recordedEnglish == null || csvValuesEqual(liveEnglish, recordedEnglish, width))) {
+                translationData.set(key, ENGLISH_COLUMN, publishedEnglish);
+                if (recordedEnglish != null) baselineData.set(key, ENGLISH_COLUMN, publishedEnglish);
+            }
+            recordDownloaded(key, publishedTranslation);
+            updated++;
+        }
+
+        if (kept > 0)
+            Logger.info(kept + " translations you edited in " + languageName + ".csv were kept instead of the downloaded"
+                    + " update (e.g. " + String.join(", ", keptSample) + ").");
+        if (unrecordedKept > 0)
+            Logger.info(unrecordedKept + " translations in " + languageName + ".csv that differ from the downloaded"
+                    + " update were kept, because EliteMobs has no record of where they came from (usually text for"
+                    + " content this server doesn't load).");
+        if (updated == 0 && added == 0 && !recorded) {
+            deleteAppliedUpdate(applying);
+            return;
+        }
+        if (updated > 0) {
+            try {
+                Files.copy(translationsPath, folder.resolve(languageName + BEFORE_UPDATE_SUFFIX), StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException e) {
+                Logger.warn("Could not keep a copy of " + languageName + ".csv before updating it: " + e.getMessage());
+            }
+        }
+        Logger.info("Applied the downloaded " + languageName + " translations: " + updated + " updated, " + added
+                + " added." + (updated > 0 ? " The previous file is kept as translations/" + languageName + BEFORE_UPDATE_SUFFIX + "." : ""));
+        appliedUpdate = applying;
+        if (updated > 0 || added > 0) dirty = true;
+        if (updated > 0 || added > 0 || recorded) baselineDirty = true;
+        changeGeneration++;
+        scheduleSave();
+    }
+
+    /**
+     * Records a translation from the published file as the shipped one, so the next merge keeps an edit made after
+     * this one. A row with no recorded English also takes the live {@code en} cell, which is what registration would
+     * adopt, so the baseline row is complete either way.
+     */
+    private void recordDownloaded(String key, Object translation) {
+        if (baselineData.get(key, ENGLISH_COLUMN) == null) {
+            Object english = translationData.get(key, ENGLISH_COLUMN);
+            if (english != null) baselineData.set(key, ENGLISH_COLUMN, english);
+        }
+        baselineData.set(key, languageCode, translation);
+    }
+
+    private static boolean mixesShapes(TranslationCsvParser.TranslationData data, String key, Object value) {
+        for (String language : data.getLanguages()) {
+            Object existing = data.get(key, language);
+            if (existing != null && (existing instanceof List) != (value instanceof List)) return true;
+        }
+        return false;
+    }
+
+    private void deleteAppliedUpdate(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException e) {
+            Logger.warn("Could not remove the applied " + languageName + " translation update: " + e.getMessage());
+        }
     }
 
     private TranslationCsvParser.TranslationData loadTranslations(String csvFilename) {
@@ -301,24 +518,62 @@ public class TranslationsConfigFields {
      * Registers a translation key with the English default the plugin currently ships, reconciling it against the
      * recorded baseline. See the class javadoc for what each outcome means.
      */
-    public void add(String filename, String key, Object value) {
-        if (value == null) return;
+    public synchronized void add(String filename, String key, Object value) {
+        value = withAmpersandCodes(value);
+        if (value == null || stopped) return;
+        register(filename.replace(".yml", "") + "." + key, value);
+    }
 
-        String filteredFilename = filename.replace(".yml", "");
-        String realKey = filteredFilename + "." + key;
-
-        // Process value (fix color codes)
-        if (value instanceof String s) {
-            String fixed = fixConfigColors(s);
-            if (fixed.isEmpty()) return;
-            value = fixed;
-        } else if (value instanceof List<?> list) {
-            @SuppressWarnings("unchecked")
-            List<String> fixedList = fixConfigColors((List<String>) list);
-            if (fixedList.isEmpty()) return;
-            value = fixedList;
+    /**
+     * Registers text under the key made from its English, {@code text.<hash>}.
+     * <p>
+     * Content fields were keyed {@code <file>.<field>} before. When that row was written for this same English, its
+     * translation moves to the text key and the row is removed, so nothing a translator wrote is lost and no inert
+     * duplicate is left to edit. A row written for other English describes text that no longer exists and is left
+     * alone, and so is one translated differently from a translation the text key already has.
+     *
+     * @param legacyFilename the content file, or null for text that never had a field key (script text)
+     */
+    public synchronized void addText(String hash, String legacyFilename, String legacyKey, Object value) {
+        value = withAmpersandCodes(value);
+        if (value == null || stopped) return;
+        String textKey = TEXT_KEY_PREFIX + hash;
+        if (legacyFilename != null && moveLegacyRow(legacyFilename.replace(".yml", "") + "." + legacyKey, textKey, value)) {
+            dirty = true;
+            baselineDirty = true;
+            changeGeneration++;
+            scheduleSave();
         }
+        register(textKey, value);
+    }
 
+    private boolean moveLegacyRow(String legacyKey, String textKey, Object english) {
+        if (!translationData.hasKey(legacyKey)) return false;
+        int width = Math.max(otherLanguageWidth(translationData, legacyKey), otherLanguageWidth(baselineData, legacyKey));
+        if (!csvValuesEqual(translationData.get(legacyKey, ENGLISH_COLUMN), english, width)) return false;
+        Object legacy = translationData.get(legacyKey, languageCode);
+        if (!ENGLISH_COLUMN.equals(languageCode) && !isMissingTranslation(legacy) && !csvValuesEqual(legacy, english, width)) {
+            Object current = translationData.get(textKey, languageCode);
+            if (isMissingTranslation(current) || csvValuesEqual(current, english, width)) {
+                translationData.set(textKey, languageCode, legacy);
+                //A shipped translation replacing a placeholder is recorded as shipped, so translation updates still
+                //reach it. One edited after its own baseline stays unrecorded and is kept as an edit.
+                Object recordedLegacy = baselineData.get(legacyKey, languageCode);
+                if (baselineData.hasKey(textKey) && (recordedLegacy == null || csvValuesEqual(recordedLegacy, legacy, width)))
+                    baselineData.set(textKey, languageCode, legacy);
+                movedTranslationCount++;
+            } else if (!Objects.equals(current, legacy)) {
+                conflictingTranslationCount++;
+                recordSample(conflictingSample, legacyKey);
+                return false;
+            }
+        }
+        translationData.remove(legacyKey);
+        baselineData.remove(legacyKey);
+        return true;
+    }
+
+    private void register(String realKey, Object value) {
         ReconciliationOutcome outcome = reconcile(translationData, baselineData, realKey, value, languageCode);
 
         switch (outcome) {
@@ -347,6 +602,7 @@ public class TranslationsConfigFields {
                 customizedEnglishCount++;
                 recordSample(customizedSample, realKey);
             }
+            case SHAPE_CONFLICT -> shapeConflictCount++;
         }
 
         changeGeneration++;
@@ -386,7 +642,26 @@ public class TranslationsConfigFields {
      * Gets the translated value for a key.
      * Returns target language value if available, otherwise falls back to English.
      */
-    public Object get(String filename, String key) {
+    public synchronized Object get(String filename, String key) {
+        Object value = getRaw(filename, key);
+
+        // Apply color conversion
+        if (value instanceof String s) {
+            return ChatColorConverter.convert(s);
+        } else if (value instanceof List<?> list) {
+            @SuppressWarnings("unchecked")
+            List<String> stringList = (List<String>) list;
+            return ChatColorConverter.convert(stringList);
+        }
+
+        return value;
+    }
+
+    /**
+     * {@link #get(String, String)} without the color conversion, for text whose placeholders are filled in before it
+     * is converted.
+     */
+    public synchronized Object getRaw(String filename, String key) {
         String filteredFilename = filename.replace(".yml", "");
         String realKey = filteredFilename + "." + key;
 
@@ -402,15 +677,6 @@ public class TranslationsConfigFields {
         // Fall back to English
         if (value == null) {
             value = translationData.get(realKey, ENGLISH_COLUMN);
-        }
-
-        // Apply color conversion
-        if (value instanceof String s) {
-            return ChatColorConverter.convert(s);
-        } else if (value instanceof List<?> list) {
-            @SuppressWarnings("unchecked")
-            List<String> stringList = (List<String>) list;
-            return ChatColorConverter.convert(stringList);
         }
 
         return value;
@@ -432,22 +698,25 @@ public class TranslationsConfigFields {
      * corrections and call it the total.
      */
     private void scheduleSave() {
-        if (saving) return;
+        if (saving || stopped) return;
         saving = true;
         scheduleFlush(0);
     }
 
     private void scheduleFlush(int attempt) {
         int generation = changeGeneration;
-        Bukkit.getScheduler().scheduleSyncDelayedTask(MetadataHandler.PLUGIN, () -> {
+        pendingFlush = Bukkit.getScheduler().runTaskLater(MetadataHandler.PLUGIN, () -> {
+          synchronized (this) {
+            if (stopped) return;
+            pendingFlush = null;
             //Still registering keys, so the counters are not final yet. Bounded so a pathological caller cannot keep
             //the pending write in memory forever.
             if (changeGeneration != generation && attempt < MAX_FLUSH_DEFERRALS) {
                 scheduleFlush(attempt + 1);
                 return;
             }
-            flush();
-            saving = false;
+            startFlush();
+          }
         }, 100L);
     }
 
@@ -455,17 +724,62 @@ public class TranslationsConfigFields {
      * Writes whatever changed and reports the reconciliation once. Configuration files register their keys across the
      * whole of boot, so the report can only be accurate after that has settled.
      */
-    private void flush() {
-        if (dirty) {
-            save();
-            dirty = false;
+    private void startFlush() {
+        if (!writable || (!dirty && !baselineDirty)) {
+            saving = false;
+            report();
+            return;
         }
-        if (baselineDirty) {
-            saveBaseline();
-            baselineDirty = false;
+        SaveSnapshot snapshot = snapshot();
+        Bukkit.getScheduler().runTaskAsynchronously(MetadataHandler.PLUGIN, () -> {
+            boolean success;
+            synchronized (writeLock) {
+                if (stopped) return;
+                success = persist(snapshot);
+            }
+            synchronized (this) {
+                if (stopped) return;
+                acknowledge(snapshot, success);
+                saving = false;
+                if ((dirty || baselineDirty) && (success || ++writeFailures < 2)) scheduleSave();
+            }
+        });
+    }
+
+    private SaveSnapshot snapshot() {
+        return new SaveSnapshot(changeGeneration, dirty ? translationData.snapshot() : null,
+                baselineDirty ? baselineData.snapshot() : null);
+    }
+
+    private boolean persist(SaveSnapshot snapshot) {
+        try {
+            // Baselines never advance when publishing the corresponding live CSV failed.
+            if (snapshot.live != null) TranslationCsvParser.write(snapshot.live, translationsPath);
+            if (snapshot.baseline != null) TranslationCsvParser.write(snapshot.baseline, baselinePath);
+            //Every snapshot is taken after the merge, so the first successful save holds it.
+            Path applied = appliedUpdate;
+            if (applied != null) {
+                appliedUpdate = null;
+                deleteAppliedUpdate(applied);
+            }
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            Logger.warn("Could not save translations/" + languageName
+                    + ".csv and its baselines; unsaved changes are retained: " + failure.getMessage());
+            return false;
         }
+    }
+
+    private void acknowledge(SaveSnapshot snapshot, boolean success) {
+        if (!success || snapshot.generation != changeGeneration) return;
+        if (snapshot.live != null) dirty = false;
+        if (snapshot.baseline != null) baselineDirty = false;
+        writeFailures = 0;
         report();
     }
+
+    private record SaveSnapshot(int generation, TranslationCsvParser.TranslationData live,
+                                TranslationCsvParser.TranslationData baseline) {}
 
     /**
      * One console line for what changed, plus a warning only when something needs a human. Never one line per key:
@@ -476,6 +790,17 @@ public class TranslationsConfigFields {
         //describing the empty in-memory copy.
         if (reported || !writable) return;
         reported = true;
+        if (shapeConflictCount > 0)
+            Logger.warn(shapeConflictCount + " translation keys in " + languageName
+                    + ".csv changed between text and lists. Their existing rows were preserved; update their shapes manually.");
+        if (movedTranslationCount > 0)
+            Logger.info("Moved " + movedTranslationCount + " content translations in " + languageName
+                    + ".csv to keys made from their English (text.<hash>), so content package updates keep them.");
+        // Kept conflicts are found again on every boot, so they are only reported alongside the move that found them.
+        if (conflictingTranslationCount > 0 && movedTranslationCount > 0)
+            Logger.warn(conflictingTranslationCount + " content lines in " + languageName
+                    + ".csv were translated differently in two places (e.g. " + String.join(", ", conflictingSample)
+                    + "). The first translation is used everywhere; the other rows were kept for you to compare.");
 
         if (adoptedKeyCount > 0 && refreshedKeyCount == 0 && customizedEnglishCount == 0 && addedKeyCount == 0) {
             Logger.info("Recorded translation baselines for " + adoptedKeyCount + " keys in "
@@ -494,9 +819,11 @@ public class TranslationsConfigFields {
             Logger.warn(staleTranslationCount + " shipped translations in " + languageName
                     + ".csv now describe English text that has been corrected"
                     + (staleSample.isEmpty() ? "" : " (e.g. " + String.join(", ", staleSample) + ")")
-                    + ". Nothing was overwritten. To pull the current translation, delete translations/"
+                    + (DefaultConfig.isAutoUpdateTranslations() && TranslationUpdater.remoteLanguage(languageName) != null
+                    ? ". Nothing was overwritten. Updated translations replace them automatically once they are published."
+                    : ". Nothing was overwritten. To pull the current translation, delete translations/"
                     + languageName + ".csv and translations/" + languageName + TRANSLATIONS_DATA_SUFFIX
-                    + ", then run '/em language " + languageName + "'.");
+                    + ", then run '/em language " + languageName + "'."));
 
         if (handWrittenTranslationCount > 0)
             Logger.warn(handWrittenTranslationCount + " translations you edited yourself in " + languageName
@@ -510,24 +837,18 @@ public class TranslationsConfigFields {
                     + String.join(", ", customizedSample) + "). Clear those cells to let EliteMobs manage them again.");
     }
 
-    private void save() {
-        //An unreadable CSV holds no translations in memory, so writing would replace the file with English defaults.
-        if (!writable) return;
-        try {
-            TranslationCsvParser.write(translationData, translationsPath);
-        } catch (IOException e) {
-            Logger.warn("Failed to save translations: " + e.getMessage());
+    /** The value with § codes written as &, or null when there is nothing to register. */
+    @SuppressWarnings("unchecked")
+    private Object withAmpersandCodes(Object value) {
+        if (value instanceof String string) {
+            String fixed = fixConfigColors(string);
+            return fixed.isEmpty() ? null : fixed;
         }
-    }
-
-    private void saveBaseline() {
-        //Baselines derived from a CSV that could not be read would describe nothing that exists.
-        if (!writable) return;
-        try {
-            TranslationCsvParser.write(baselineData, baselinePath);
-        } catch (IOException e) {
-            Logger.warn("Failed to save translation baselines: " + e.getMessage());
+        if (value instanceof List<?> list) {
+            List<String> fixed = fixConfigColors((List<String>) list);
+            return fixed.isEmpty() ? null : fixed;
         }
+        return value;
     }
 
     private String fixConfigColors(String value) {
@@ -550,7 +871,18 @@ public class TranslationsConfigFields {
     }
 
     public void shutdown() {
-        flush();
+        SaveSnapshot snapshot;
+        synchronized (this) {
+            if (stopped) return;
+            stopped = true;
+            if (pendingFlush != null) pendingFlush.cancel();
+            pendingFlush = null;
+            if (!writable) return;
+            snapshot = snapshot();
+        }
+        boolean success;
+        synchronized (writeLock) { success = persist(snapshot); }
+        synchronized (this) { acknowledge(snapshot, success); }
     }
 
     /**
@@ -577,6 +909,7 @@ public class TranslationsConfigFields {
         /**
          * The shipped default changed but the {@code en} cell had been edited by hand, so the row was left alone.
          */
-        ENGLISH_CUSTOMIZED
+        ENGLISH_CUSTOMIZED,
+        SHAPE_CONFLICT
     }
 }

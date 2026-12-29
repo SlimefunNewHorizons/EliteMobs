@@ -15,6 +15,7 @@ import com.magmaguy.elitemobs.utils.ConfigurationLocation;
 import com.magmaguy.elitemobs.utils.WorldInstantiator;
 import lombok.Getter;
 import org.bukkit.Location;
+import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitRunnable;
@@ -89,11 +90,10 @@ public class DynamicDungeonInstance extends DungeonInstance {
             return;
         }
 
-        if (dynamicDungeonConfigFields.getPermission() != null && !dynamicDungeonConfigFields.getPermission().isEmpty())
-            if (!player.hasPermission(dynamicDungeonConfigFields.getPermission())) {
-                player.sendMessage(DungeonsConfig.getDynamicDungeonNoPermissionMessage());
-                return;
-            }
+        if (!com.magmaguy.elitemobs.quests.playercooldowns.PlayerQuestCooldowns.mayEnter(player, dynamicDungeonConfigFields.getPermission())) {
+            player.sendMessage(DungeonsConfig.getDynamicDungeonNoPermissionMessage());
+            return;
+        }
 
         List<UUID> entryMemberIds = prepareDungeonEntryRoster(player, dynamicDungeonConfigFields);
         if (entryMemberIds.isEmpty()) return;
@@ -126,20 +126,23 @@ public class DynamicDungeonInstance extends DungeonInstance {
         if (!launchEvent(dynamicDungeonConfigFields, instancedWorldName, player)) return false;
         if (!reservation.isValid()) return false;
 
+        PendingWorldCopy copy = new PendingWorldCopy();
         WorldOperationQueue.queueOperation(
                 player,
-                () -> !reservation.isValid()
-                        || cloneWorldFiles(dynamicDungeonConfigFields, instancedWorldName) != null,
                 () -> {
-                    if (!reservation.isValid()) {
-                        cleanupUnloadedWorldFolder(instancedWorldName);
-                        return;
-                    }
+                    if (!reservation.isValid()) return true;
+                    return copy.copy(() -> cloneWorldFiles(dynamicDungeonConfigFields, instancedWorldName));
+                },
+                () -> {
+                    if (!reservation.isValid() || !copy.transferToInitializer()) return;
                     initializeDynamicWorld(dynamicDungeonConfigFields, instancedWorldName, player,
                             entryMemberIds, difficultyName, selectedLevel, reservation);
                 },
                 dynamicDungeonConfigFields.getName(),
-                reservation::release
+                () -> {
+                    try { copy.cancel(); }
+                    finally { reservation.release(); }
+                }
         );
         return true;
     }
@@ -174,14 +177,16 @@ public class DynamicDungeonInstance extends DungeonInstance {
             cleanupUnloadedWorldFolder(instancedWorldName);
             return null;
         }
-        World world = DungeonUtils.loadWorld(instancedWorldName, dynamicDungeonConfigFields.getEnvironment(), dynamicDungeonConfigFields);
-        if (world == null) {
-            player.sendMessage(DungeonsConfig.getDynamicDungeonWorldLoadFailedMessage());
-            cleanupUnloadedWorldFolder(instancedWorldName);
-            return null;
-        }
-
+        World world = null;
         try {
+            dynamicDungeonConfigFields.prepareInstanceDefinition();
+            world = DungeonUtils.loadWorld(instancedWorldName, dynamicDungeonConfigFields.getEnvironment(), dynamicDungeonConfigFields);
+            if (world == null) {
+                player.sendMessage(DungeonsConfig.getDynamicDungeonWorldLoadFailedMessage());
+                cleanupUnloadedWorldFolder(instancedWorldName);
+                return null;
+            }
+
             List<Player> entryPlayers = resolveDungeonEntryRoster(
                     player, entryMemberIds, dynamicDungeonConfigFields, null);
             if (entryPlayers.isEmpty() || (reservation != null && !reservation.isValid())) {
@@ -193,8 +198,7 @@ public class DynamicDungeonInstance extends DungeonInstance {
             if (dynamicDungeonConfigFields.getSong() != null)
                 new CustomMusic(dynamicDungeonConfigFields.getSong(), dynamicDungeonConfigFields, world);
 
-            Location startLocation = ConfigurationLocation.serialize(dynamicDungeonConfigFields.getStartLocationString());
-            startLocation.setWorld(world);
+            Location startLocation = dynamicDungeonConfigFields.instanceStartLocation(world);
             Location lobbyLocation = ConfigurationLocation.serialize(dynamicDungeonConfigFields.getTeleportLocationString());
             if (lobbyLocation != null) lobbyLocation.setWorld(world);
             else lobbyLocation = startLocation;
@@ -204,7 +208,9 @@ public class DynamicDungeonInstance extends DungeonInstance {
                     reservation == null ? () -> true : reservation::isValid);
         } catch (Exception exception) {
             com.magmaguy.magmacore.util.Logger.warn("Failed to initialize dynamic dungeon world " + instancedWorldName + ": " + exception.getMessage());
-            cleanupLoadedWorld(world);
+            World loaded = world != null ? world : Bukkit.getWorld(instancedWorldName);
+            if (loaded == null) cleanupUnloadedWorldFolder(instancedWorldName);
+            else cleanupLoadedWorld(loaded);
             throw new RuntimeException(exception);
         }
     }

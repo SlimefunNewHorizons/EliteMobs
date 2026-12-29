@@ -1,6 +1,7 @@
 package com.magmaguy.elitemobs.commands;
 
 import com.magmaguy.elitemobs.commands.admin.GetTierCommand;
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatModule;
 import com.magmaguy.magmacore.command.AdvancedCommand;
 import com.magmaguy.magmacore.command.CommandData;
 import com.magmaguy.magmacore.command.SenderType;
@@ -21,6 +22,10 @@ public class LootDebugCommand extends AdvancedCommand {
 
     @Override
     public void execute(CommandData commandData) {
-        GetTierCommand.getUnbreakable(commandData.getPlayerSender(), commandData.getIntegerArgument("level"));
+        Integer parsedLevel = commandData.getIntegerArgument("level");
+        if (parsedLevel == null) return;
+        int level = parsedLevel;
+        GetTierCommand.getUnbreakable(commandData.getPlayerSender(), level);
+        AdvancedCombatModule.scaleClassesForDebugLoadout(commandData.getPlayerSender(), level);
     }
 }

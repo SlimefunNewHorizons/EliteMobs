@@ -11,9 +11,14 @@ import lombok.Setter;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.BlockFace;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.configuration.InvalidConfigurationException;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.UUID;
 
 public class CustomTreasureChestConfigFields extends CustomConfigFields {
 
@@ -33,10 +38,8 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
     private double mimicChance = 0;
     @Getter
     private List<String> mimicCustomBossesList = null;
-    @Getter
     private List<String> restockTimers = null;
-    @Getter
-    private List<String> effects = null;
+    private final Map<UUID, Long> cooldowns = new HashMap<>();
     @Getter
     private String worldName;
     @Getter
@@ -59,7 +62,8 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
     }
 
     /**
-     * Called to write defaults for a new Custom Boss Mob Entity
+     * Called to write defaults for a new Custom Boss Mob Entity.
+     * {@code effects} is accepted for compatibility and ignored: treasure chest effects were never implemented.
      */
     public CustomTreasureChestConfigFields(String fileName,
                                            boolean isEnabled,
@@ -88,7 +92,6 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
         this.mimicCustomBossesList = mimicCustomBossesList;
         this.restockTime = restockTime;
         this.restockTimers = restockTimers;
-        this.effects = effects;
     }
 
     @Override
@@ -109,7 +112,18 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
         this.restockTime = processLong("restockTime", restockTime, 0, false);
         this.restockTimers = processStringList("restockTimers", restockTimers, new ArrayList<>(), false);
         if (this.restockTimers == null) this.restockTimers = new ArrayList<>();
-        this.effects = processStringList("effects", effects, new ArrayList<>(), false);
+        cooldowns.clear();
+        for (String entry : restockTimers) {
+            try {
+                String[] parts = entry.split(":", -1);
+                if (parts.length != 2) throw new IllegalArgumentException("Expected UUID:expiry");
+                UUID player = UUID.fromString(parts[0]);
+                long expiry = Long.parseLong(parts[1]);
+                cooldowns.merge(player, expiry, Math::max);
+            } catch (IllegalArgumentException failure) {
+                Logger.warn("Invalid restock timer in " + filename + ": " + entry);
+            }
+        }
         this.locationsString = processStringList("locations", locationsString, new ArrayList<>(), false);
         this.locationString = processString("location", locationString, null, false);
         this.instanced = processBoolean("instanced", instanced, false, false);
@@ -138,27 +152,24 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
      * @param unixTimeStamp
      * @return
      */
-    public TreasureChest addTreasureChest(Location chestInstanceLocation, long unixTimeStamp) {
-        int index = -1;
-        String deserializedLocation = ConfigurationLocation.deserialize(chestInstanceLocation.getBlock().getLocation());
-        for (String string : locationsString)
-            if (string.split(":")[0].equals(deserializedLocation)) {
-                index = locationsString.indexOf(string);
-                break;
-            }
-        String serializedUpdatedLocation = deserializedLocation + ":" + unixTimeStamp;
-        TreasureChest treasureChest = null;
-        if (index != -1) {
-            //case for existing treasure chest getting a cooldown
-            locationsString.set(index, serializedUpdatedLocation);
-        } else {
-            //case for a new treasure chest
-            locationsString.add(serializedUpdatedLocation);
-            treasureChest = new TreasureChest(this, ConfigurationLocation.deserialize(chestInstanceLocation), unixTimeStamp);
+    public synchronized TreasureChest addTreasureChest(Location chestInstanceLocation, long unixTimeStamp) {
+        Location block = chestInstanceLocation.getBlock().getLocation();
+        String coordinates = ConfigurationLocation.deserialize(block);
+        List<String> updated = new ArrayList<>(locationsString == null ? List.of() : locationsString);
+        boolean existing = false;
+        for (int i = 0; i < updated.size(); i++) {
+            if (!sameBlock(updated.get(i), block)) continue;
+            updated.set(i, coordinates + ":" + unixTimeStamp);
+            existing = true;
+            break;
         }
-        fileConfiguration.set("locations", locationsString);
-        ConfigurationEngine.fileSaverCustomValues(fileConfiguration, file);
-        return treasureChest;
+        if (!existing) updated.add(coordinates + ":" + unixTimeStamp);
+        YamlConfiguration snapshot = configurationSnapshot();
+        snapshot.set("locations", updated);
+        ConfigurationEngine.fileSaverSerialized(snapshot.saveToString(), file);
+        locationsString = updated;
+        setFileConfiguration(snapshot);
+        return existing ? null : new TreasureChest(this, coordinates, unixTimeStamp);
     }
 
     public void setRestockTime(Location location, long newRestockTime) {
@@ -177,11 +188,54 @@ public class CustomTreasureChestConfigFields extends CustomConfigFields {
         }
     }
 
-    public void purgeLocations() {
-        this.locationsString = new ArrayList<>();
-        ConfigurationEngine.writeValue(null, file, fileConfiguration, "locations");
-        this.locationString = null;
-        ConfigurationEngine.writeValue(null, file, fileConfiguration, "location");
+    public synchronized long cooldownExpiry(UUID playerId) {
+        return cooldowns.getOrDefault(playerId, 0L);
+    }
+
+    /** Publish the reservation before loot is delivered. Failed publication changes no live state. */
+    public synchronized void reserveCooldown(UUID playerId, long expiry, long now) {
+        Map<UUID, Long> updated = new HashMap<>(cooldowns);
+        updated.values().removeIf(value -> value <= now);
+        updated.put(playerId, expiry);
+        List<String> serialized = updated.entrySet().stream()
+                .map(entry -> entry.getKey() + ":" + entry.getValue()).toList();
+        YamlConfiguration snapshot = configurationSnapshot();
+        snapshot.set("restockTimers", serialized);
+        ConfigurationEngine.fileSaverSerialized(snapshot.saveToString(), file);
+        cooldowns.clear();
+        cooldowns.putAll(updated);
+        restockTimers = serialized;
+        setFileConfiguration(snapshot);
+    }
+
+    public synchronized boolean removeLocation(Location selected) {
+        List<String> retained = new ArrayList<>(locationsString == null ? List.of() : locationsString);
+        boolean changed = retained.removeIf(entry -> sameBlock(entry, selected));
+        boolean clearLegacy = sameBlock(locationString, selected);
+        if (!changed && !clearLegacy) return false;
+        YamlConfiguration snapshot = configurationSnapshot();
+        snapshot.set("locations", retained);
+        if (clearLegacy) snapshot.set("location", null);
+        ConfigurationEngine.fileSaverSerialized(snapshot.saveToString(), file);
+        locationsString = retained;
+        if (clearLegacy) locationString = null;
+        setFileConfiguration(snapshot);
+        return true;
+    }
+
+    private YamlConfiguration configurationSnapshot() {
+        YamlConfiguration snapshot = new YamlConfiguration();
+        try { snapshot.loadFromString(fileConfiguration.saveToString()); }
+        catch (InvalidConfigurationException failure) { throw new IllegalStateException("Invalid chest configuration snapshot", failure); }
+        return snapshot;
+    }
+
+    private static boolean sameBlock(String entry, Location selected) {
+        if (entry == null || selected == null || selected.getWorld() == null) return false;
+        Location parsed = ConfigurationLocation.serialize(entry, true);
+        return parsed != null && selected.getWorld().equals(parsed.getWorld())
+                && parsed.getBlockX() == selected.getBlockX() && parsed.getBlockY() == selected.getBlockY()
+                && parsed.getBlockZ() == selected.getBlockZ();
     }
 
 }

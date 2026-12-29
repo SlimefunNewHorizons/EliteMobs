@@ -1,5 +1,8 @@
 package com.magmaguy.elitemobs.powers.lua;
 
+import com.magmaguy.elitemobs.powers.scripts.TimedScriptStateManager;
+
+import com.magmaguy.easyminecraftgoals.NMSManager;
 import com.magmaguy.elitemobs.api.EliteDamageEvent;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByEliteMobEvent;
 import com.magmaguy.elitemobs.api.EliteMobDamagedByPlayerEvent;
@@ -10,17 +13,19 @@ import com.magmaguy.elitemobs.api.ScriptZoneEnterEvent;
 import com.magmaguy.elitemobs.api.ScriptZoneLeaveEvent;
 import com.magmaguy.elitemobs.api.internal.RemovalReason;
 import com.magmaguy.elitemobs.combatsystem.antiexploit.PreventMountExploit;
+import com.magmaguy.elitemobs.combatsystem.CombatDamageContext;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
+import com.magmaguy.elitemobs.instanced.InstanceEffectPolicy;
 import com.magmaguy.elitemobs.events.BossCustomAttackDamage;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.magmacore.scripting.ScriptDefinition;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.pathfinding.Navigation;
+import com.magmaguy.elitemobs.presentation.actionbar.ActionBarCompositor;
+import com.magmaguy.elitemobs.utils.BossBarOrderManager;
 import com.magmaguy.elitemobs.utils.GameClock;
 import com.magmaguy.magmacore.util.AttributeManager;
 import com.magmaguy.magmacore.util.ChatColorConverter;
-import net.md_5.bungee.api.ChatMessageType;
-import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -42,12 +47,16 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.util.Vector;
-import com.magmaguy.shaded.luaj.vm2.LuaTable;
-import com.magmaguy.shaded.luaj.vm2.LuaValue;
-import com.magmaguy.shaded.luaj.vm2.Varargs;
-import com.magmaguy.shaded.luaj.vm2.lib.VarArgFunction;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaTable;
+import com.magmaguy.magmacore.shaded.luaj.vm2.LuaValue;
+import com.magmaguy.magmacore.shaded.luaj.vm2.Varargs;
+import com.magmaguy.magmacore.shaded.luaj.vm2.lib.VarArgFunction;
 
 import java.util.Objects;
+import java.util.IdentityHashMap;
+import java.util.Collections;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Creates Lua tables for entities (boss, player, living entity, generic entity)
@@ -64,6 +73,8 @@ final class LuaPowerEntityTables {
     private final LuaPowerScriptApi.OwnedTaskController taskController;
     private final LuaPowerScriptApi.CallbackInvoker callbackInvoker;
     private final LuaBossTableBuilder bossTableBuilder;
+    private static final Map<EliteEntity, LuaPowerEntityTables> healingOwners = new IdentityHashMap<>();
+    private final Set<EliteEntity> healingTargets = Collections.newSetFromMap(new IdentityHashMap<>());
 
     LuaPowerEntityTables(ScriptDefinition definition,
                          EliteEntity eliteEntity,
@@ -76,6 +87,13 @@ final class LuaPowerEntityTables {
         this.taskController = taskController;
         this.callbackInvoker = callbackInvoker;
         this.bossTableBuilder = new LuaBossTableBuilder(definition, eliteEntity, support, this, taskController, callbackInvoker);
+        taskController.ownCleanup(() -> {
+            TimedScriptStateManager.releaseOwner(this);
+            for (EliteEntity target : healingTargets) {
+                if (healingOwners.remove(target, this)) target.setHealing(false);
+            }
+            healingTargets.clear();
+        });
     }
 
     // ── Boss table (delegated to LuaBossTableBuilder) ──────────────────
@@ -88,8 +106,39 @@ final class LuaPowerEntityTables {
 
     LuaTable createEventTable(Event event) {
         LuaTable eventTable = new LuaTable();
+        if (event instanceof EliteMobDamagedByPlayerEvent playerDamage) {
+            eventTable.set("entity", createEntityTable(playerDamage.getEliteMobEntity().getLivingEntity()));
+            eventTable.set("is_damage_transfer", LuaValue.valueOf(CombatDamageContext.isDamageTransferActive()));
+            eventTable.set("transfer_damage", method(eventTable, args -> {
+                Entity target = support.resolveEntityReference(args.arg1());
+                double amount = args.checkdouble(2);
+                if (!Double.isFinite(amount) || amount < 0) throw new IllegalArgumentException("Invalid transferred damage");
+                if (CombatDamageContext.isDamageTransferActive() || playerDamage.isCancelled() || amount == 0)
+                    return LuaValue.FALSE;
+                if (!(target instanceof LivingEntity living) || !isAlive(living)
+                        || !InstanceEffectPolicy.canAffect(eliteEntity, living)
+                        || target.equals(playerDamage.getEliteMobEntity().getLivingEntity())) return LuaValue.FALSE;
+                EliteEntity recipient = EntityTracker.getEliteMobEntity(living);
+                if (recipient == null) throw new IllegalArgumentException("Damage transfers require an elite recipient");
+                int previousTicks = NMSManager.getAdapter().getDamageCooldownTicks(living);
+                double previousDamage = living.getLastDamage();
+                try {
+                    NMSManager.getAdapter().setDamageCooldownTicks(living, 0);
+                    CombatDamageContext.runPlayerToEliteTransfer(() -> living.damage(amount, playerDamage.getPlayer()));
+                } finally {
+                    if (isAlive(living)) {
+                        NMSManager.getAdapter().setDamageCooldownTicks(living, previousTicks);
+                        living.setLastDamage(previousDamage);
+                    }
+                }
+                return LuaValue.TRUE;
+            }));
+        }
         if (event instanceof EliteDamageEvent eliteDamageEvent) {
             eventTable.set("damage_amount", LuaValue.valueOf(eliteDamageEvent.getDamage()));
+            eventTable.set("get_damage_amount", new VarArgFunction() {
+                @Override public Varargs invoke(Varargs args) { return LuaValue.valueOf(eliteDamageEvent.getDamage()); }
+            });
             if (event instanceof EliteMobDamagedEvent eliteMobDamagedEvent) {
                 eventTable.set("damage_cause", LuaValue.valueOf(eliteMobDamagedEvent.getEntityDamageEvent().getCause().name()));
             } else if (event instanceof EliteMobDamagedByPlayerEvent eliteMobDamagedByPlayerEvent) {
@@ -153,6 +202,9 @@ final class LuaPowerEntityTables {
         if (event instanceof com.magmaguy.elitemobs.api.EliteMobDeathEvent deathEvent) {
             eventTable.set("entity", createEntityReferenceTable(deathEvent.getEntity()));
         }
+        if (event instanceof com.magmaguy.elitemobs.api.EliteMobRemoveEvent removeEvent) {
+            eventTable.set("reason", LuaValue.valueOf(removeEvent.getRemovalReason().name()));
+        }
         if (event instanceof ScriptZoneEnterEvent zoneEnterEvent) {
             eventTable.set("entity", createEntityTable(zoneEnterEvent.getEntity()));
         } else if (event instanceof ScriptZoneLeaveEvent zoneLeaveEvent) {
@@ -187,9 +239,7 @@ final class LuaPowerEntityTables {
         table.set("is_on_ground", method(table, args -> LuaValue.valueOf(entity.isOnGround())));
         table.set("teleport_to_location", method(table, args -> {
             Location destination = support.toLocation(args.arg1());
-            if (destination != null) {
-                entity.teleport(destination);
-            }
+            if (destination != null) entity.teleport(destination);
             return LuaValue.NIL;
         }));
         table.set("set_velocity_vector", method(table, args -> {
@@ -223,6 +273,7 @@ final class LuaPowerEntityTables {
             return LuaValue.NIL;
         }));
         table.set("remove", method(table, args -> {
+            com.magmaguy.elitemobs.powers.scripts.ScriptListener.forgetFallingEntity(entity);
             entity.remove();
             return LuaValue.NIL;
         }));
@@ -236,14 +287,43 @@ final class LuaPowerEntityTables {
 
     // ── Player table ───────────────────────────────────────────────────
 
+    /**
+     * Heals a player or other non-elite up to its current maximum health, which counts gear,
+     * effects and other modifiers; the base value alone would cut boosted players down.
+     */
+    static void restoreNonEliteHealth(LivingEntity livingEntity, double amount) {
+        if (!Double.isFinite(amount) || amount <= 0) return;
+        AttributeInstance maxHealthAttribute = livingEntity.getAttribute(Attribute.MAX_HEALTH);
+        double maxHealth = maxHealthAttribute != null ? maxHealthAttribute.getValue()
+                : AttributeManager.getAttributeBaseValue(livingEntity, "generic_max_health");
+        double current = livingEntity.getHealth();
+        if (Double.isFinite(maxHealth) && current < maxHealth)
+            livingEntity.setHealth(Math.min(maxHealth, current + amount));
+    }
+
+    private Vector facingDirection(Location location, LuaValue target) {
+        // A location also contains its own facing vector. Turn towards its position instead.
+        if (target.istable() && (target.get("world").isstring() || target.get("current_location").istable())) {
+            Location destination = support.toLocation(target);
+            if (destination == null || location.getWorld() == null
+                    || !location.getWorld().equals(destination.getWorld())) return null;
+            return destination.toVector().subtract(location.toVector());
+        }
+        return support.toVector(target);
+    }
+
     LuaTable createPlayerTable(Player player) {
         LuaTable table = createLivingEntityTable(player);
+        table.set("teleport_in_match", method(table, args -> LuaValue.valueOf(support.teleportInMatch(player, args))));
+        table.set("set_match_facing", method(table, args ->
+                LuaValue.valueOf(support.faceInMatch(player, facingDirection(player.getLocation(), args.arg1())))));
         table.set("send_message", method(table, args -> {
             player.sendMessage(ChatColorConverter.convert(args.checkjstring(1)));
             return LuaValue.NIL;
         }));
         table.set("show_action_bar", method(table, args -> {
-            player.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(ChatColorConverter.convert(args.checkjstring(1))));
+            ActionBarCompositor.show(player, ActionBarCompositor.Source.LUA,
+                    ChatColorConverter.convert(args.checkjstring(1)));
             return LuaValue.NIL;
         }));
         table.set("show_title", method(table, args -> {
@@ -260,9 +340,12 @@ final class LuaPowerEntityTables {
             BarStyle style = support.parseEnum(args.optjstring(3, "SOLID"), BarStyle.class, BarStyle.SOLID);
             int duration = args.optint(4, 40);
             BossBar bossBar = Bukkit.createBossBar(title, color, style);
-            bossBar.addPlayer(player);
+            BossBarOrderManager.show(player, bossBar);
             if (duration > 0) {
-                GameClock.scheduleLater(duration, bossBar::removeAll);
+                GameClock.scheduleLater(duration, () -> {
+                    BossBarOrderManager.hide(player, bossBar);
+                    bossBar.removeAll();
+                });
             }
             return LuaValue.NIL;
         });
@@ -273,6 +356,7 @@ final class LuaPowerEntityTables {
         });
         table.set("run_command", runCommand);
         table.set("game_mode", LuaValue.valueOf(player.getGameMode().name()));
+        support.guardShutdownCalls(table, "run_command", "show_boss_bar");
         return table;
     }
 
@@ -292,7 +376,10 @@ final class LuaPowerEntityTables {
         entity.set("is_valid", LuaValue.valueOf(livingEntity.isValid()));
         addVehicleMethods(entity, livingEntity);
         entity.set("is_alive", method(entity, args -> LuaValue.valueOf(isAlive(livingEntity))));
-        entity.set("is_ai_enabled", method(entity, args -> LuaValue.valueOf(livingEntity.hasAI())));
+        entity.set("is_ai_enabled", method(entity, args -> {
+            EliteEntity elite = resolveAiOwner(livingEntity);
+            return LuaValue.valueOf(elite == null ? livingEntity.hasAI() : elite.isAIEnabled());
+        }));
         entity.set("is_frozen", method(entity, args -> {
             EliteEntity elite = EntityTracker.getEliteMobEntity(livingEntity);
             if (elite instanceof CustomBossEntity customBoss) {
@@ -334,8 +421,7 @@ final class LuaPowerEntityTables {
             if (healTargetElite != null) {
                 healTargetElite.heal(amount);
             } else {
-                double maxHealth = AttributeManager.getAttributeBaseValue(livingEntity, "generic_max_health");
-                livingEntity.setHealth(Math.min(maxHealth, livingEntity.getHealth() + amount));
+                restoreNonEliteHealth(livingEntity, amount);
             }
             return LuaValue.NIL;
         }));
@@ -357,9 +443,7 @@ final class LuaPowerEntityTables {
         }));
         entity.set("teleport_to_location", method(entity, args -> {
             Location destination = support.toLocation(args.arg1());
-            if (destination != null) {
-                livingEntity.teleport(destination);
-            }
+            if (destination != null) livingEntity.teleport(destination);
             return LuaValue.NIL;
         }));
         entity.set("set_velocity_vector", method(entity, args -> {
@@ -393,6 +477,15 @@ final class LuaPowerEntityTables {
             livingEntity.setCustomName(ChatColorConverter.convert(args.checkjstring(1)));
             return LuaValue.NIL;
         }));
+        entity.set("set_name", method(entity, args -> {
+            EliteEntity namedElite = EntityTracker.getEliteMobEntity(livingEntity);
+            if (!livingEntity.isValid() || (namedElite != null && namedElite.getLivingEntity() != livingEntity))
+                return LuaValue.NIL;
+            if (namedElite != null) return LuaValue.valueOf(namedElite.rename(args.checkjstring(1)));
+            String name = ChatColorConverter.convert(args.checkjstring(1));
+            livingEntity.setCustomName(name);
+            return LuaValue.valueOf(name);
+        }));
         entity.set("reset_custom_name", method(entity, args -> {
             EliteEntity namedElite = EntityTracker.getEliteMobEntity(livingEntity);
             livingEntity.setCustomName(namedElite != null ? namedElite.getName() : livingEntity.getName());
@@ -409,29 +502,18 @@ final class LuaPowerEntityTables {
         entity.set("set_awareness_enabled", method(entity, args -> {
             if (livingEntity instanceof Mob mob) {
                 boolean aware = args.checkboolean(1);
-                mob.setAware(aware);
                 int duration = args.optint(2, 0);
-                if (duration > 0) {
-                    GameClock.scheduleLater(duration, () -> {
-                        if (mob.isValid()) {
-                            mob.setAware(!aware);
-                        }
-                    });
-                }
+                if (!aware || !TimedScriptStateManager.releaseProperty(this, mob.getUniqueId(), "mob_aware"))
+                    TimedScriptStateManager.applyOwned(this, mob.getUniqueId(), "mob_aware", aware, duration,
+                            () -> { EliteEntity owner = resolveAiOwner(mob); return owner == null ? mob.isAware() : owner.isAware(); },
+                            value -> setAwarenessState(mob, value));
             }
             return LuaValue.NIL;
         }));
         entity.set("face_direction_or_location", method(entity, args -> {
-            Vector direction = support.toVector(args.arg1());
-            if (direction == null && args.arg1().istable()) {
-                Location destination = support.toLocation(args.arg1());
-                if (destination != null && livingEntity.getLocation().getWorld() != null &&
-                        livingEntity.getLocation().getWorld().getUID().equals(destination.getWorld().getUID())) {
-                    direction = destination.toVector().subtract(livingEntity.getLocation().toVector());
-                }
-            }
+            Location location = livingEntity.getLocation();
+            Vector direction = facingDirection(location, args.arg1());
             if (direction != null && direction.lengthSquared() > 0) {
-                Location location = livingEntity.getLocation();
                 location.setDirection(direction);
                 livingEntity.teleport(location);
             }
@@ -449,20 +531,50 @@ final class LuaPowerEntityTables {
             int duration = args.optint(2, 0);
             AttributeInstance attribute = AttributeManager.getAttributeInstance(livingEntity, "generic_scale");
             if (attribute != null) {
-                attribute.setBaseValue(scale);
-                if (duration > 0) {
-                    GameClock.scheduleLater(duration, () -> attribute.setBaseValue(1.0));
-                }
+                TimedScriptStateManager.applyOwned(this, livingEntity.getUniqueId(), "generic_scale", scale, duration,
+                        attribute::getBaseValue, attribute::setBaseValue);
             }
             return LuaValue.NIL;
         }));
         entity.set("set_invulnerable", method(entity, args -> {
-            support.applyInvulnerable(livingEntity, args.checkboolean(1), args.optint(2, 0));
+            TimedScriptStateManager.applyInvulnerability(this, livingEntity, args.checkboolean(1), args.optint(2, 0));
             return LuaValue.NIL;
         }));
+        // Plain entities a script spawned; players and elites have their own lifecycles.
+        entity.set("remove", method(entity, args -> {
+            if (livingEntity instanceof Player || EntityTracker.getEliteMobEntity(livingEntity) != null) return LuaValue.FALSE;
+            livingEntity.remove();
+            return LuaValue.TRUE;
+        }));
+        entity.set("set_invisible", method(entity, args -> {
+            livingEntity.setInvisible(args.checkboolean(1));
+            return LuaValue.NIL;
+        }));
+        entity.set("set_silent", method(entity, args -> {
+            livingEntity.setSilent(args.checkboolean(1));
+            return LuaValue.NIL;
+        }));
+        if (livingEntity instanceof org.bukkit.entity.ArmorStand armorStand) {
+            entity.set("set_marker", method(entity, args -> {
+                armorStand.setMarker(args.checkboolean(1));
+                return LuaValue.NIL;
+            }));
+            entity.set("set_small", method(entity, args -> {
+                armorStand.setSmall(args.checkboolean(1));
+                return LuaValue.NIL;
+            }));
+            entity.set("set_base_plate", method(entity, args -> {
+                armorStand.setBasePlate(args.checkboolean(1));
+                return LuaValue.NIL;
+            }));
+            entity.set("set_arms", method(entity, args -> {
+                armorStand.setArms(args.checkboolean(1));
+                return LuaValue.NIL;
+            }));
+        }
         entity.set("remove_elite", method(entity, args -> {
             EliteEntity entityRef = EntityTracker.getEliteMobEntity(livingEntity);
-            if (entityRef != null) {
+            if (entityRef != null && !entityRef.isDying() && !entityRef.isBeingRemoved()) {
                 entityRef.remove(RemovalReason.OTHER);
             }
             return LuaValue.NIL;
@@ -474,7 +586,15 @@ final class LuaPowerEntityTables {
         entity.set("set_healing", method(entity, args -> {
             EliteEntity entityRef = EntityTracker.getEliteMobEntity(livingEntity);
             if (entityRef != null) {
-                entityRef.setHealing(args.checkboolean(1));
+                boolean healing = args.checkboolean(1);
+                if (healing && !entityRef.isHealing()) {
+                    healingOwners.put(entityRef, this);
+                    healingTargets.add(entityRef);
+                    entityRef.setHealing(true);
+                } else if (!healing && healingOwners.remove(entityRef, this)) {
+                    healingTargets.remove(entityRef);
+                    entityRef.setHealing(false);
+                }
             }
             return LuaValue.NIL;
         }));
@@ -524,6 +644,9 @@ final class LuaPowerEntityTables {
                     new Vector(center.getX() + halfX, center.getY() + halfY, center.getZ() + halfZ)));
         }));
         addEntityEffectMethods(entity, livingEntity);
+        // Mob behaviors, which FreeMinecraftModels runs: override_ai, restore_ai and ai_overridden.
+        com.magmaguy.elitemobs.scripting.FreeMinecraftModelsMobBehaviors.addTo(entity, livingEntity);
+        support.guardShutdownCalls(entity, "apply_push_vector", "add_tag", "place_temporary_block", "override_ai");
         return entity;
     }
 
@@ -563,15 +686,7 @@ final class LuaPowerEntityTables {
     }
 
     boolean mountPassenger(Entity vehicle, Entity passenger) {
-        if (vehicle == null || passenger == null || vehicle.equals(passenger) || !vehicle.isValid() || !passenger.isValid()) {
-            return false;
-        }
-        PreventMountExploit.bypass = true;
-        try {
-            return vehicle.addPassenger(passenger);
-        } finally {
-            PreventMountExploit.bypass = false;
-        }
+        return PreventMountExploit.addPassenger(vehicle, passenger);
     }
 
     private boolean isAlive(LivingEntity livingEntity) {
@@ -579,17 +694,30 @@ final class LuaPowerEntityTables {
     }
 
     void applyAiState(LivingEntity livingEntity, boolean targetValue, int duration) {
-        if (livingEntity == null) {
-            return;
-        }
-        livingEntity.setAI(targetValue);
-        if (duration > 0) {
-            GameClock.scheduleLater(duration, () -> {
-                if (livingEntity.isValid()) {
-                    livingEntity.setAI(!targetValue);
-                }
-            });
-        }
+        if (livingEntity == null) return;
+        if (targetValue && TimedScriptStateManager.releaseProperty(this, livingEntity.getUniqueId(), "mob_ai")) return;
+        TimedScriptStateManager.applyOwned(this, livingEntity.getUniqueId(), "mob_ai", targetValue, duration,
+                () -> { EliteEntity owner = resolveAiOwner(livingEntity); return owner == null ? livingEntity.hasAI() : owner.isAIEnabled(); },
+                value -> setAiState(livingEntity, value));
+    }
+
+    private void setAiState(LivingEntity livingEntity, boolean enabled) {
+        EliteEntity elite = resolveAiOwner(livingEntity);
+        if (elite == null) livingEntity.setAI(enabled);
+        else elite.setAIEnabled(enabled);
+    }
+
+    private void setAwarenessState(Mob mob, boolean aware) {
+        EliteEntity elite = resolveAiOwner(mob);
+        if (elite == null) mob.setAware(aware);
+        else elite.setAware(aware);
+    }
+
+    private EliteEntity resolveAiOwner(LivingEntity body) {
+        // Bootstrap and on_spawn run before the accepted actor enters EntityTracker.
+        if (eliteEntity.getLivingEntity() == body || eliteEntity.getUnsyncedLivingEntity() == body)
+            return eliteEntity;
+        return EntityTracker.getEliteMobEntity(body);
     }
 
     private float resolveVolume(Varargs args) {
@@ -669,14 +797,29 @@ final class LuaPowerEntityTables {
             }
             return LuaValue.NIL;
         }));
+        entityTable.set("damage_equipment", method(entityTable, args -> {
+            EquipmentSlot slot;
+            try {
+                slot = EquipmentDamagePolicy.parseSlot(args.checkjstring(1));
+            } catch (IllegalArgumentException exception) {
+                return LuaValue.argerror(1, exception.getMessage());
+            }
+            int amount = args.checkint(2);
+            try {
+                EquipmentDamagePolicy.requireRequestedDamage(amount);
+            } catch (IllegalArgumentException exception) {
+                return LuaValue.argerror(2, exception.getMessage());
+            }
+            return LuaValue.valueOf(EquipmentDamageRuntime.damage(livingEntity, slot, amount));
+        }));
         entityTable.set("set_fire_ticks", method(entityTable, args -> {
-            if (livingEntity != null && livingEntity.isValid()) {
+            if (InstanceEffectPolicy.canAffect(eliteEntity, livingEntity)) {
                 livingEntity.setFireTicks(args.checkint(1));
             }
             return LuaValue.NIL;
         }));
         entityTable.set("add_visual_freeze_ticks", method(entityTable, args -> {
-            if (livingEntity != null && livingEntity.isValid()) {
+            if (InstanceEffectPolicy.canAffect(eliteEntity, livingEntity)) {
                 livingEntity.setFreezeTicks(livingEntity.getFreezeTicks() + args.optint(1, 1));
             }
             return LuaValue.NIL;

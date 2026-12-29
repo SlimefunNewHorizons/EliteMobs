@@ -1,19 +1,23 @@
 package com.magmaguy.elitemobs.playerdata.statusscreen;
 
+import com.magmaguy.elitemobs.utils.LegacyChat;
 import com.magmaguy.elitemobs.config.DefaultConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.config.menus.premade.PlayerStatusMenuConfig;
 import com.magmaguy.elitemobs.playerdata.database.PlayerData;
-import com.magmaguy.elitemobs.thirdparty.geyser.GeyserDetector;
+import com.magmaguy.elitemobs.menus.MenuPresentation;
 import com.magmaguy.elitemobs.utils.BookMaker;
+import com.magmaguy.elitemobs.utils.ColorCodeRemap;
 import com.magmaguy.magmacore.util.ChatColorConverter;
 import com.magmaguy.magmacore.util.VersionChecker;
-import net.md_5.bungee.api.chat.ComponentBuilder;
+import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Listener;
 import org.bukkit.inventory.ItemStack;
+
+import java.util.Map;
 
 public class PlayerStatusScreen implements Listener {
 
@@ -22,7 +26,7 @@ public class PlayerStatusScreen implements Listener {
     }
 
     public PlayerStatusScreen(Player player) {
-        if (!PlayerData.getUseBookMenus(player.getUniqueId()) || GeyserDetector.bedrockPlayer(player) || DefaultConfig.isOnlyUseBedrockMenus()) {
+        if (!PlayerData.getUseBookMenus(player.getUniqueId()) || MenuPresentation.usesInventoryMenusForBedrock(player) || DefaultConfig.isOnlyUseBedrockMenus()) {
             generateChestMenu(player, player);
         } else if (VersionChecker.serverVersionOlderThan(21,6)){
             generateBook(player, player);
@@ -34,15 +38,13 @@ public class PlayerStatusScreen implements Listener {
     }
 
     protected static void setHoverText(TextComponent textComponent, String text) {
-        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new ComponentBuilder(text).create()));
+        textComponent.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new BaseComponent[]{LegacyChat.component(text)}));
     }
 
     public static String convertLightColorsToBlack(String string) {
         string = ChatColorConverter.convert(string);
-        string = string.replace("§f", "§0").replace("§e", "§0")
-                .replace("§a", "§0").replace("§b", "§0")
-                .replace("§d", "§0").replace("§6", "§0")
-                .replace("§9", "§0");
+        string = ColorCodeRemap.remap(string, '§',
+                Map.of('f', '0', 'e', '0', 'a', '0', 'b', '0', 'd', '0', '6', '0', '9', '0'));
         if (!string.startsWith("§"))
             string = "§0" + string;
         return string;
@@ -53,80 +55,28 @@ public class PlayerStatusScreen implements Listener {
     }
 
     private ItemStack generateBook(Player requestingPlayer, Player targetPlayer) {
-        TextComponent[] pages = new TextComponent[100];
-        int pageCounter = 1;
-        pageCounter++;
-        int statsPage = -1;
-        int gearPage = -1;
-        int teleportsPage = -1;
-        int commandsPage = -1;
-        int questsPage = -1;
-        int bossTrackingPage = -1;
-        int skillsPage = -1;
-        if (PlayerStatusMenuConfig.isDoStatsPage()) {
-            statsPage = pageCounter;
-            pages[pageCounter] = StatsPage.statsPage(targetPlayer);
-            pageCounter++;
+        java.util.List<TextComponent> pages = new java.util.ArrayList<>();
+        pages.add(new TextComponent()); // Cover is filled after physical page indices are known.
+        int statsPage = PlayerStatusMenuConfig.isDoStatsPage() ? appendPages(pages, StatsPage.statsPage(targetPlayer)) : -1;
+        int gearPage = PlayerStatusMenuConfig.isDoGearPage() ? appendPages(pages, GearPage.gearPage(targetPlayer)) : -1;
+        int teleportsPage = PlayerStatusMenuConfig.isDoTeleportsPage() ? appendPages(pages, TeleportsPage.teleportsPage()) : -1;
+        int commandsPage = PlayerStatusMenuConfig.isDoCommandsPage() ? appendPages(pages, CommandsPage.commandsPage()) : -1;
+        int questsPage = PlayerStatusMenuConfig.isDoQuestTrackingPage() ? appendPages(pages, QuestsPage.questsPage(targetPlayer)) : -1;
+        int bossTrackingPage = PlayerStatusMenuConfig.isDoBossTrackingPage() ? appendPages(pages, BossTrackingPage.bossTrackingPage(targetPlayer)) : -1;
+        int skillsPage = SkillsConfig.isSkillSystemEnabled() ? appendPages(pages, SkillsPage.skillsPage(targetPlayer)) : -1;
+        if (pages.size() > 100) {
+            requestingPlayer.sendMessage(PlayerStatusMenuConfig.getBookPageLimitMessage());
+            if (requestingPlayer == targetPlayer) generateChestMenu(requestingPlayer, targetPlayer);
+            return null;
         }
-        if (PlayerStatusMenuConfig.isDoGearPage()) {
-            gearPage = pageCounter;
-            pages[pageCounter] = GearPage.gearPage(targetPlayer);
-            pageCounter++;
-        }
-        if (PlayerStatusMenuConfig.isDoTeleportsPage()) {
-            teleportsPage = pageCounter;
-            for (TextComponent textComponent : TeleportsPage.teleportsPage()) {
-                pages[pageCounter] = textComponent;
-                pageCounter++;
-            }
-        }
-        if (PlayerStatusMenuConfig.isDoCommandsPage()) {
-            commandsPage = pageCounter;
-            pages[pageCounter] = CommandsPage.commandsPage();
-            pageCounter++;
-        }
-        if (PlayerStatusMenuConfig.isDoQuestTrackingPage()) {
-            questsPage = pageCounter;
-            for (TextComponent textComponent : QuestsPage.questsPage(targetPlayer)) {
-                pages[pageCounter] = textComponent;
-                pageCounter++;
-            }
-        }
-
-        if (PlayerStatusMenuConfig.isDoBossTrackingPage()) {
-            bossTrackingPage = pageCounter;
-            for (TextComponent textComponent : BossTrackingPage.bossTrackingPage(targetPlayer)) {
-                pages[pageCounter] = textComponent;
-                pageCounter++;
-            }
-        }
-
-        if (SkillsConfig.isSkillSystemEnabled()) {
-            skillsPage = pageCounter;
-            pages[pageCounter] = SkillsPage.skillsPage(targetPlayer);
-            pageCounter++;
-        }
-
-        pages[0] = CoverPage.coverPage(requestingPlayer, statsPage, gearPage, teleportsPage,
-                commandsPage, questsPage, bossTrackingPage, skillsPage);
-
-        int counter = 0;
-        for (TextComponent textComponent : pages) {
-            if (textComponent != null)
-                counter++;
-        }
-
-        TextComponent[] finalPages = new TextComponent[counter];
-        int secondCounter = 0;
-        for (TextComponent textComponent : pages) {
-            if (textComponent != null) {
-                finalPages[secondCounter] = textComponent;
-                secondCounter++;
-            }
-        }
-
-        return BookMaker.generateBook(requestingPlayer, finalPages);
+        pages.set(0, CoverPage.coverPage(requestingPlayer, statsPage, gearPage, teleportsPage,
+                commandsPage, questsPage, bossTrackingPage, skillsPage));
+        return BookMaker.generateBook(requestingPlayer, pages.toArray(TextComponent[]::new));
     }
 
-
+    private static int appendPages(java.util.List<TextComponent> pages, TextComponent... section) {
+        int firstPage = pages.size() + 1;
+        for (TextComponent page : section) if (page != null) pages.add(page);
+        return pages.size() < firstPage ? -1 : firstPage;
+    }
 }

@@ -3,6 +3,7 @@ package com.magmaguy.elitemobs.config;
 import com.magmaguy.elitemobs.config.customarenas.CustomArenasConfig;
 import com.magmaguy.elitemobs.config.customarenas.CustomArenasConfigFields;
 import com.magmaguy.elitemobs.quests.objectives.ArenaObjective;
+import com.magmaguy.elitemobs.quests.objectives.ClassUnlockObjective;
 import com.magmaguy.elitemobs.quests.objectives.CustomFetchObjective;
 import com.magmaguy.elitemobs.quests.objectives.DialogObjective;
 import com.magmaguy.elitemobs.quests.objectives.KillObjective;
@@ -17,8 +18,12 @@ import org.bukkit.entity.EntityType;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class QuestsConfig extends ConfigurationFile {
+
+    private static final String QUEST_TURN_IN_OBJECTIVE_KEY = "questTurnInObjective";
+    static final String DEFAULT_QUEST_TURN_IN_OBJECTIVE = "&aTalk to $npcName";
 
     @Getter
     private static boolean requireQuestTurnIn;
@@ -49,6 +54,12 @@ public class QuestsConfig extends ConfigurationFile {
     @Getter
     private static String questLeaveSubtitle;
     @Getter
+    private static String questFailMessage;
+    @Getter
+    private static String questFailTitle;
+    @Getter
+    private static String questFailSubtitle;
+    @Getter
     private static boolean doQuestChatProgression;
     @Getter
     private static String ongoingColorCode;
@@ -67,6 +78,8 @@ public class QuestsConfig extends ConfigurationFile {
     @Getter
     private static String dialogQuestChatProgressionMessage;
     @Getter
+    private static String classUnlockQuestChatProgressionMessage;
+    @Getter
     private static boolean useQuestScoreboards;
     @Getter
     private static String killQuestScoreboardProgressionLine;
@@ -74,6 +87,8 @@ public class QuestsConfig extends ConfigurationFile {
     private static String fetchQuestScoreboardProgressionLine;
     @Getter
     private static String dialogQuestScoreboardProgressionLine;
+    @Getter
+    private static String classUnlockQuestScoreboardProgressionLine;
     @Getter
     private static String arenaQuestScoreboardProgressionLine;
     @Getter
@@ -97,9 +112,25 @@ public class QuestsConfig extends ConfigurationFile {
     @Getter
     private static boolean autoTrackQuestsOnAccept;
     @Getter
+    private static boolean autoTrackNextQuestOnCompletion;
+    @Getter
+    private static String questAutoTrackNextMessage;
+    @Getter
+    private static String questAbandonConfirmationText;
+    @Getter
+    private static String questAbandonConfirmationHover;
+    @Getter
+    private static String questAbandonArmedName;
+    @Getter
+    private static List<String> questAbandonArmedLore;
+    @Getter
     private static String noQuestDestinationFound;
     @Getter
     private static String questDestinationInOtherWorld;
+    @Getter
+    private static String questDestinationInInstance;
+    @Getter
+    private static String questWaitingForDungeonStart;
     @Getter
     private static String questAlreadyCompletedMessage;
     @Getter
@@ -112,6 +143,12 @@ public class QuestsConfig extends ConfigurationFile {
     private static int horizontalCharacterLimitBedrockMenu;
     @Getter
     private static int itemEntryCharacterLimitBedrockMenu;
+    @Getter
+    private static String previousInventoryPage;
+    @Getter
+    private static String nextInventoryPage;
+    @Getter
+    private static String rewardPreviewUnavailable;
     @Getter
     private static String questLockoutSubtitle;
     @Getter
@@ -134,8 +171,6 @@ public class QuestsConfig extends ConfigurationFile {
     private static String questAbandonText;
     @Getter
     private static boolean useQuestDialogueBossBars;
-    @Getter
-    private static boolean hideKeyedBossBarsDuringQuestDialogue;
     @Getter
     private static boolean hideQuestScoreboardDuringQuestDialogue;
     @Getter
@@ -200,15 +235,19 @@ public class QuestsConfig extends ConfigurationFile {
                 EntityType.ZOMBIFIED_PIGLIN.toString()));
         entityTypes.addAll(laterEntities);
 
-        ConfigurationEngine.setList(file, fileConfiguration, "questEntityTypes", entityTypes, false);
+        List<?> configuredTypes = ConfigurationEngine.setList(file, fileConfiguration, "questEntityTypes", entityTypes, false);
 
         List<EntityType> parsedTypes = new ArrayList<>();
-        for (String string : entityTypes)
+        for (Object configured : configuredTypes)
             try {
-                parsedTypes.add(EntityType.valueOf(string));
-            } catch (Exception ex) {
-                Logger.warn("Entity type " + string + " is not a valid entity type from the Spigot API!");
+                EntityType type = EntityType.valueOf(String.valueOf(configured));
+                if (!com.magmaguy.elitemobs.config.mobproperties.MobPropertiesConfig.getMobProperties().containsKey(type))
+                    throw new IllegalArgumentException("Not supported for dynamic kill quests");
+                parsedTypes.add(type);
+            } catch (IllegalArgumentException ex) {
+                Logger.warn("Entity type " + configured + " is not supported for dynamic quests.");
             }
+        if (parsedTypes.isEmpty()) Logger.warn("questEntityTypes has no usable entries. Dynamic quest offers are disabled until this is corrected.");
         return parsedTypes;
     }
 
@@ -220,6 +259,8 @@ public class QuestsConfig extends ConfigurationFile {
             newString = fetchQuestChatProgressionMessage;
         else if (objective instanceof DialogObjective)
             newString = dialogQuestChatProgressionMessage;
+        else if (objective instanceof ClassUnlockObjective)
+            newString = classUnlockQuestChatProgressionMessage;
         newString = newString.replace("$name", safeObjectiveName(objective));
         newString = newString.replace("$current", objective.getCurrentAmount() + "");
         newString = newString.replace("$target", objective.getTargetAmount() + "");
@@ -239,6 +280,8 @@ public class QuestsConfig extends ConfigurationFile {
             newString = fetchQuestScoreboardProgressionLine;
         else if (objective instanceof DialogObjective)
             newString = dialogQuestScoreboardProgressionLine;
+        else if (objective instanceof ClassUnlockObjective)
+            newString = classUnlockQuestScoreboardProgressionLine;
         else if (objective instanceof ArenaObjective arenaObjective) {
             CustomArenasConfigFields arenaFields = CustomArenasConfig.getCustomArena(arenaObjective.getArenaFilename());
             String arenaDisplayName = arenaFields != null && arenaFields.getArenaName() != null
@@ -281,8 +324,28 @@ public class QuestsConfig extends ConfigurationFile {
         return ChatColor.WHITE + (strippedName == null ? "" : strippedName);
     }
 
+    /** Repairs the exact legacy prefix in both YAML defaults and color-converted translations. */
+    static String repairLegacyTurnInObjective(String value) {
+        if (value == null || !value.contains("$npcName")) return value;
+        if (value.startsWith("&a2")) return "&a" + value.substring(3);
+        String convertedPrefix = ChatColor.GREEN + "2";
+        if (value.startsWith(convertedPrefix))
+            return ChatColor.GREEN + value.substring(convertedPrefix.length());
+        return value;
+    }
+
+    static void repairStoredLegacyTurnInObjective(FileConfiguration configuration) {
+        String configured = configuration.getString(QUEST_TURN_IN_OBJECTIVE_KEY);
+        String repaired = repairLegacyTurnInObjective(configured);
+        if (!Objects.equals(configured, repaired))
+            configuration.set(QUEST_TURN_IN_OBJECTIVE_KEY, repaired);
+    }
+
     @Override
     public void initializeValues() {
+        // Dialogue boss bars are exclusive by design. Keeping this opt-out would allow a
+        // configuration value that can break the dialogue layout.
+        fileConfiguration.set("hideKeyedBossBarsDuringQuestDialogue", null);
 
         requireQuestTurnIn = ConfigurationEngine.setBoolean(
                 List.of("Sets if quests have to be returned to quest givers to complete the quest."),
@@ -326,6 +389,15 @@ public class QuestsConfig extends ConfigurationFile {
         questLeaveSubtitle = ConfigurationEngine.setString(
                 List.of("Sets the subtitle sent when a player leaves a quest."),
                 file, fileConfiguration, "questLeaveSubtitle", "$questName", false);
+        questFailMessage = ConfigurationEngine.setString(
+                List.of("Sets the message sent when a quest is failed (/em quest fail)."),
+                file, fileConfiguration, "questFailMessage", "&cYou have failed the quest $questName &c!", true);
+        questFailTitle = ConfigurationEngine.setString(
+                List.of("Sets the title sent when a player fails a quest. Uses the useQuestLeaveTitles setting."),
+                file, fileConfiguration, "questFailTitle", "&cQuest Failed!", true);
+        questFailSubtitle = ConfigurationEngine.setString(
+                List.of("Sets the subtitle sent when a player fails a quest."),
+                file, fileConfiguration, "questFailSubtitle", "$questName", false);
         doQuestChatProgression = ConfigurationEngine.setBoolean(
                 List.of("Sets if messages are sent on chat reporting quest objective progression."),
                 fileConfiguration, "doQuestChatProgression", true);
@@ -375,6 +447,12 @@ public class QuestsConfig extends ConfigurationFile {
         dialogQuestScoreboardProgressionLine = ConfigurationEngine.setString(
                 List.of("Sets the formatting for scoreboard progression messages of dialog quests."),
                 file, fileConfiguration, "dialogQuestScoreboardProgressionMessage", "&7➤ Talk to &f$name&7: $color$current&7/$color$target", true);
+        classUnlockQuestChatProgressionMessage = ConfigurationEngine.setString(
+                List.of("Progress message for unlocking a class."), file, fileConfiguration,
+                "classUnlockQuestChatProgressionMessage", "&8[EliteMobs] &7Unlock &f$name&7: $color$current&7/$color$target", true);
+        classUnlockQuestScoreboardProgressionLine = ConfigurationEngine.setString(
+                List.of("Scoreboard objective for unlocking a class."), file, fileConfiguration,
+                "classUnlockQuestScoreboardProgressionMessage", "&7Unlock &f$name&7: $color$current&7/$color$target", true);
         arenaQuestScoreboardProgressionLine = ConfigurationEngine.setString(
                 List.of("Sets the formatting for scoreboard progression messages of arena quests."),
                 file, fileConfiguration, "arenaQuestScoreboardProgressionMessage", "&7➤ Complete &f$arenaName", true);
@@ -405,12 +483,43 @@ public class QuestsConfig extends ConfigurationFile {
                 List.of("Sets if quests are automatically tracked when accepted."),
                 fileConfiguration, "autoTrackQuestsOnAccept", true);
 
+        autoTrackNextQuestOnCompletion = ConfigurationEngine.setBoolean(
+                List.of("Sets if completing the tracked quest automatically starts tracking another active quest."),
+                fileConfiguration, "autoTrackNextQuestOnCompletion", true);
+        questAutoTrackNextMessage = ConfigurationEngine.setString(
+                List.of("Sets the message sent when tracking switches to the next active quest after completing one."),
+                file, fileConfiguration, "questAutoTrackNextMessage", "&8[EliteMobs]&9 Now tracking: &f$questName", true);
+
+        questAbandonConfirmationText = ConfigurationEngine.setString(
+                List.of("Sets the confirmation message shown when a player clicks to abandon a quest.",
+                        "Abandoning starts the quest's full cooldown, so it requires a second click to confirm."),
+                file, fileConfiguration, "questAbandonConfirmationText",
+                "&cAbandoning &f$questName &cstarts its full cooldown! &4&l[Click here to confirm abandoning]", true);
+        questAbandonConfirmationHover = ConfigurationEngine.setString(
+                List.of("Sets the hover message of the quest abandon confirmation."),
+                file, fileConfiguration, "questAbandonConfirmationHover", "&cThis cannot be undone!", true);
+        questAbandonArmedName = ConfigurationEngine.setString(
+                List.of("Sets the name of the quest menu's abandon button after its first click.",
+                        "Abandoning from the inventory quest menu takes two clicks on the same slot: the first arms the button, the second abandons."),
+                file, fileConfiguration, "questAbandonArmedName", "&4&lClick again to abandon", true);
+        questAbandonArmedLore = ConfigurationEngine.setList(
+                List.of("Sets the description of the quest menu's abandon button after its first click. $questName is the quest's name."),
+                file, fileConfiguration, "questAbandonArmedLore",
+                List.of("&cAbandoning &f$questName", "&cstarts its full cooldown!", "&7Click anything else or close", "&7the menu to cancel."), true);
+
         noQuestDestinationFound = ConfigurationEngine.setString(
                 List.of("Sets the message that appears when the destination of the quest could not be found."),
                 file, fileConfiguration, "noQuestDestinationFound", "[EM] No quest destination found!", true);
         questDestinationInOtherWorld = ConfigurationEngine.setString(
                 List.of("Sets the message that appears when the quest target is in a different world."),
                 file, fileConfiguration, "questDestinationInOtherWorld", "[EM] Go to world $world!", true);
+        questDestinationInInstance = ConfigurationEngine.setString(
+                List.of("Sets the message that appears when the quest target is inside an instanced dungeon",
+                        "and no portal to that dungeon was found. $dungeon is the dungeon's name."),
+                file, fileConfiguration, "questDestinationInInstance", "[EM] Enter $dungeon!", true);
+        questWaitingForDungeonStart = ConfigurationEngine.setString(
+                List.of("Sets the quest compass text shown while the player waits in a dungeon that has not started yet."),
+                file, fileConfiguration, "questWaitingForDungeonStart", "Waiting for the dungeon to start", true);
 
         questAlreadyCompletedMessage = ConfigurationEngine.setString(
                 List.of("Sets the message sent to players when trying to accept a quest they have already completed."),
@@ -423,9 +532,10 @@ public class QuestsConfig extends ConfigurationFile {
                 List.of("Sets the message sent to players trying to get a quest for which they do not have the correct guild rank activated."),
                 file, fileConfiguration, "lowRankDynamicQuestWarning", "&8[EliteMobs] &cYou can't take these quests with your current guild rank! Increase your guild rank to accept these quests.", true);
 
-        questTurnInObjective = ConfigurationEngine.setString(
+        repairStoredLegacyTurnInObjective(fileConfiguration);
+        questTurnInObjective = repairLegacyTurnInObjective(ConfigurationEngine.setString(
                 List.of("Sets the formatting for the quest turn-in message."),
-                file, fileConfiguration, "questTurnInObjective", "&a2Talk to $npcName", true);
+                file, fileConfiguration, QUEST_TURN_IN_OBJECTIVE_KEY, DEFAULT_QUEST_TURN_IN_OBJECTIVE, true));
 
         horizontalCharacterLimitBedrockMenu = ConfigurationEngine.setInt(
                 List.of("Sets the maximum amount of characters inventory-based menus for quests will have before breaking the line."),
@@ -433,6 +543,16 @@ public class QuestsConfig extends ConfigurationFile {
         itemEntryCharacterLimitBedrockMenu = ConfigurationEngine.setInt(
                 List.of("Sets the maximum amount of characters per item entry in inventory-based menus for quests before creating another item to continue the entry."),
                 fileConfiguration, "itemEntryCharacterLimitBedrockMenu", 300);
+
+        previousInventoryPage = ConfigurationEngine.setString(
+                List.of("Previous page button in inventory quest menus"),
+                file, fileConfiguration, "previousInventoryPage", "Previous page", true);
+        nextInventoryPage = ConfigurationEngine.setString(
+                List.of("Next page button in inventory quest menus"),
+                file, fileConfiguration, "nextInventoryPage", "Next page", true);
+        rewardPreviewUnavailable = ConfigurationEngine.setString(
+                List.of("Shown when a quest reward preview cannot be generated"),
+                file, fileConfiguration, "rewardPreviewUnavailable", "Reward preview unavailable.", true);
 
         questLockoutSubtitle = ConfigurationEngine.setString(
                 List.of("Sets the subtitle shown when a player tries to accept a quest they are locked out from"),
@@ -478,13 +598,9 @@ public class QuestsConfig extends ConfigurationFile {
         useQuestDialogueBossBars = ConfigurationEngine.setBoolean(
                 List.of("Experimental: shows quest NPC text through top-anchored boss bars before opening the quest menu."),
                 fileConfiguration, "useQuestDialogueBossBars", true);
-        hideKeyedBossBarsDuringQuestDialogue = ConfigurationEngine.setBoolean(
-                List.of("Experimental: temporarily hides Bukkit keyed boss bars from a player while quest dialogue boss bars are active.",
-                        "Anonymous boss bars from other plugins cannot be discovered through Bukkit."),
-                fileConfiguration, "hideKeyedBossBarsDuringQuestDialogue", true);
         hideQuestScoreboardDuringQuestDialogue = ConfigurationEngine.setBoolean(
-                List.of("Experimental: hides the quest tracking scoreboard and compass boss bar while quest dialogue is active,",
-                        "so the dialogue box is not cluttered by the objective list. Restored when the dialogue closes."),
+                List.of("Experimental: hides the quest tracking scoreboard while quest dialogue is active.",
+                        "Boss bars are always hidden because the dialogue layout requires exclusive control of that area."),
                 fileConfiguration, "hideQuestScoreboardDuringQuestDialogue", true);
         questDialogueCharactersPerLine = ConfigurationEngine.setInt(
                 List.of("Experimental: maximum visible characters per boss-bar dialogue line before wrapping."),

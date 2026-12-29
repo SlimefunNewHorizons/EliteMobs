@@ -35,11 +35,11 @@ public class LegacyValueConverter {
                 return "LOOTING";
             case "LUCK":
                 return "LUCK_OF_THE_SEA";
-            case "RESPIRATION":
+            case "OXYGEN":
                 return "RESPIRATION";
             case "PROTECTION_ENVIRONMENTAL":
                 return "PROTECTION";
-            case "BLAST_PROTECTION":
+            case "PROTECTION_EXPLOSIONS":
                 return "BLAST_PROTECTION";
             case "PROTECTION_FALL":
                 return "FEATHER_FALLING";
@@ -98,7 +98,7 @@ public class LegacyValueConverter {
             case "SLIME":
                 return Particle.ITEM_SLIME.toString();
             case "DRIP_LAVA":
-                return Particle.DRIPPING_WATER.toString();
+                return Particle.DRIPPING_LAVA.toString();
             case "EXPLOSION_HUGE":
                 return Particle.EXPLOSION.toString();
             case "SNOWBALL":
@@ -123,8 +123,11 @@ public class LegacyValueConverter {
     }
 
     public static String parseDeserializedBlocks(String originalDeserializedBlock) {
-        if (originalDeserializedBlock.endsWith("grass"))
-            return originalDeserializedBlock.replace("grass", "grass_block[snowy=false]");
+        int stateStart = originalDeserializedBlock.indexOf('[');
+        String identifier = stateStart < 0 ? originalDeserializedBlock : originalDeserializedBlock.substring(0, stateStart);
+        if (identifier.equals("grass") || identifier.equals("minecraft:grass"))
+            return identifier.replace("grass", "grass_block")
+                    + (stateStart < 0 ? "[snowy=false]" : originalDeserializedBlock.substring(stateStart));
         if (!VersionChecker.serverVersionOlderThan(21,9) && originalDeserializedBlock.contains("minecraft:chain"))
             return originalDeserializedBlock.replace("minecraft:chain", "iron_chain");
         return originalDeserializedBlock;

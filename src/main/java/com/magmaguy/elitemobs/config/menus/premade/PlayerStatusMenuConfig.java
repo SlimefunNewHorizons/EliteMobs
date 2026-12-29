@@ -2,6 +2,7 @@ package com.magmaguy.elitemobs.config.menus.premade;
 
 import com.magmaguy.elitemobs.config.AdventurersGuildConfig;
 import com.magmaguy.elitemobs.config.ConfigurationEngine;
+import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields.DungeonSizeCategory;
 import com.magmaguy.elitemobs.config.menus.MenusConfigFields;
 import com.magmaguy.elitemobs.playerdata.statusscreen.PlayerStatusScreen;
 import com.magmaguy.magmacore.util.ItemStackGenerator;
@@ -12,7 +13,9 @@ import org.bukkit.inventory.ItemStack;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 public class PlayerStatusMenuConfig extends MenusConfigFields {
     private static final String ROOT_TITLE = "<g:#8B0000:#CC4400:#DAA520>EliteMobs</g> &7Menu";
@@ -109,6 +112,7 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
     private static String onBossTrackHover;
     @Getter
     private static String onTeleportHover;
+    private static final Map<DungeonSizeCategory, String> teleportGroupNames = new EnumMap<>(DungeonSizeCategory.class);
 
     @Getter
     private static String indexChestMenuName;
@@ -213,14 +217,6 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
     @Getter
     private static int commandsShareItemSlot;
     @Getter
-    private static String skillsItemDisplayName;
-    @Getter
-    private static String skillsItemLore1;
-    @Getter
-    private static String skillsItemLore2;
-    @Getter
-    private static String skillsItemClickLore;
-    @Getter
     private static String skillsPageHeader;
     @Getter
     private static String skillsPageLevelFormat;
@@ -276,10 +272,35 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
     private static String dialogActiveQuestsFormat;
     @Getter
     private static String dialogBackButton;
+    @Getter
+    private static String dialogTeleportGroupButton;
+    @Getter
+    private static String dialogTeleportGroupBackButton;
+    @Getter
+    private static String bookPageLimitMessage;
 
 
     public PlayerStatusMenuConfig() {
         super("player_status_screen", true);
+    }
+
+    public static String getTeleportGroupName(DungeonSizeCategory size) {
+        String name = teleportGroupNames.get(size);
+        return name != null ? name : defaultTeleportGroupName(size);
+    }
+
+    private static String defaultTeleportGroupName(DungeonSizeCategory size) {
+        return switch (size) {
+            case ADVENTURE -> "&6&lAdventures";
+            case LAIR -> "&c&lLairs";
+            case MINIDUNGEON -> "&e&lMinidungeons";
+            case SANCTUM -> "&b&lSanctums";
+            case DUNGEON -> "&3&lDungeons";
+            case RAID -> "&4&lRaids";
+            case REALM -> "&5&lRealms";
+            case ARENA -> "&d&lArenas";
+            case OTHER -> "&7&lOther";
+        };
     }
 
     private static void indexLineCreator(int line, String text, String hover, String command, FileConfiguration fileConfiguration, File file) {
@@ -566,7 +587,6 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
         migrateExactColorString("statsScoreItem.name", "&9&lAdventure Score &8• &f$score",
                 "<g:#355CA8:#5FA9E8>Adventure Score</g> &8• &f$score");
 
-        migrateExactColorString("skillsItemDisplayName", "&5&lSkills", SKILLS_TITLE);
         migrateExactColorString("skillsPageHeader", "&5&lYour Skills",
                 "<g:#6D3AA8:#A855F7>⚗ Your Skills</g>");
     }
@@ -640,10 +660,7 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
 
         migrateExactString("statsChestMenuName", "&2EliteMobs Stats", "&6Adventure Record");
         migrateExactString("dialog.titleStats", "Stats", "&6Adventure Record");
-        migrateExactInt("statsEliteKillsSlot", 12, 14);
-        migrateExactInt("statsMaxEliteLevelKilledSlot", 13, 15);
-        migrateExactInt("statsQuestsCompletedSlot", 15, 16);
-        migrateExactInt("statsScoreSlot", 16, 11);
+        migrateLegacyStatsSlots();
 
         migrateExactItem("statsEliteKillsItem", Material.DIAMOND_SWORD,
                 "&4Elite Kills: &c$kills", List.of("&fAmount of EliteMobs killed."),
@@ -675,9 +692,22 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
                         "&7Elite deaths reduce it."));
     }
 
-    private void migrateExactInt(String path, int legacyValue, int replacement) {
-        if (fileConfiguration.isSet(path) && fileConfiguration.getInt(path) == legacyValue)
-            fileConfiguration.set(path, replacement);
+    private void migrateLegacyStatsSlots() {
+        var legacy = java.util.Map.of("statsEliteKillsSlot", 12, "statsMaxEliteLevelKilledSlot", 13,
+                "statsQuestsCompletedSlot", 15, "statsScoreSlot", 16);
+        for (var entry : legacy.entrySet())
+            if (!fileConfiguration.isInt(entry.getKey()) || fileConfiguration.getInt(entry.getKey()) != entry.getValue())
+                return;
+        var proposed = java.util.Map.of("statsEliteKillsSlot", 14, "statsMaxEliteLevelKilledSlot", 15,
+                "statsQuestsCompletedSlot", 16, "statsScoreSlot", 11);
+        var occupied = new java.util.HashSet<Integer>(proposed.values());
+        var unchanged = java.util.Map.of("statsRankSlot", 10, "statsDungeonsCompletedSlot", 12, "statsCombatLevelSlot", 13);
+        for (var entry : unchanged.entrySet()) {
+            if (fileConfiguration.isSet(entry.getKey()) && !fileConfiguration.isInt(entry.getKey())) return;
+            int slot = fileConfiguration.getInt(entry.getKey(), entry.getValue());
+            if (slot < 0 || slot >= 27 || !occupied.add(slot)) return;
+        }
+        proposed.forEach(fileConfiguration::set);
     }
 
     private void migrateExactItem(String path,
@@ -906,6 +936,10 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
                 ItemStackGenerator.generateItemStack(Material.END_PORTAL_FRAME,
                         "&6&lEliteMobs Hub", List.of("&7Visit the Adventurer's Guild.", "", "&aClick to teleport!")), true);
         teleportGuildSlot = ConfigurationEngine.setInt(fileConfiguration, "teleportGuildSlot", 49);
+        for (DungeonSizeCategory size : DungeonSizeCategory.values())
+            teleportGroupNames.put(size, ConfigurationEngine.setString(
+                    List.of("Heading for teleport-list dungeons whose size category is " + size.name() + "."),
+                    file, fileConfiguration, "teleportGroupNames." + size.name(), defaultTeleportGroupName(size), true));
 
         bossTrackerChestMenuName = ConfigurationEngine.setString(file, fileConfiguration, "bossTrackerChestMenuName", BOSS_TITLE, true);
 
@@ -1080,10 +1114,6 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
                                 "&fon chat!"))), true);
         commandsShareItemSlot = ConfigurationEngine.setInt(fileConfiguration, "commandsShareItemSlot", 15);
 
-        skillsItemDisplayName = ConfigurationEngine.setString(file, fileConfiguration, "skillsItemDisplayName", SKILLS_TITLE, true);
-        skillsItemLore1 = ConfigurationEngine.setString(file, fileConfiguration, "skillsItemLore1", "&7View your skill levels", true);
-        skillsItemLore2 = ConfigurationEngine.setString(file, fileConfiguration, "skillsItemLore2", "&7and XP progress.", true);
-        skillsItemClickLore = ConfigurationEngine.setString(file, fileConfiguration, "skillsItemClickLore", "&eClick to view!", true);
         skillsPageHeader = ConfigurationEngine.setString(file, fileConfiguration, "skillsPageHeader", "<g:#6D3AA8:#A855F7>⚗ Your Skills</g>", true);
         skillsPageLevelFormat = ConfigurationEngine.setString(file, fileConfiguration, "skillsPageLevelFormat", "&6$skillName &7Lv.&e$level", true);
         skillsPageXpFormat = ConfigurationEngine.setString(file, fileConfiguration, "skillsPageXpFormat", "&8$progressBar &7$currentXp/$nextXp", true);
@@ -1106,6 +1136,16 @@ public class PlayerStatusMenuConfig extends MenusConfigFields {
         dialogTitleTeleports = ConfigurationEngine.setString(
                 List.of("Title for the Teleports dialog section."),
                 file, fileConfiguration, "dialog.titleTeleports", TELEPORTS_TITLE, true);
+        dialogTeleportGroupButton = ConfigurationEngine.setString(
+                List.of("Teleports dialog button that opens one group of dungeons. Use $group for its name and $count for its size."),
+                file, fileConfiguration, "dialog.teleportGroupButton", "$group &7($count)", true);
+        dialogTeleportGroupBackButton = ConfigurationEngine.setString(
+                List.of("Back button on a teleport group, returning to the full teleport list."),
+                file, fileConfiguration, "dialog.teleportGroupBackButton", "← Back to Teleports", true);
+        bookPageLimitMessage = ConfigurationEngine.setString(
+                List.of("Sent when the status book would exceed Minecraft's 100-page limit; the inventory menu opens instead."),
+                file, fileConfiguration, "bookPageLimitMessage",
+                "[EliteMobs] This status book exceeds Minecraft's 100-page limit. Use the inventory status menu.", true);
 
         dialogTitleCommands = ConfigurationEngine.setString(
                 List.of("Title for the Quick Actions dialog section."),

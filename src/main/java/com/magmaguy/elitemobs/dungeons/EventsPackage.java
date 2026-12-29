@@ -4,74 +4,71 @@ import com.magmaguy.elitemobs.config.DungeonsConfig;
 import com.magmaguy.elitemobs.config.contentpackages.ContentPackagesConfigFields;
 import com.magmaguy.elitemobs.config.customevents.CustomEventsConfig;
 import com.magmaguy.elitemobs.config.customevents.CustomEventsConfigFields;
-import com.magmaguy.magmacore.util.Logger;
+import com.magmaguy.magmacore.menus.NightbreakSetupIcons;
+import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 
 public class EventsPackage extends EMPackage {
     private final List<CustomEventsConfigFields> customEvents = new ArrayList<>();
-    private boolean allFilesDownloaded = true;
-
+    private final boolean allFilesDownloaded;
 
     public EventsPackage(ContentPackagesConfigFields contentPackagesConfigFields) {
         super(contentPackagesConfigFields);
-        for (String customEventName : contentPackagesConfigFields.getCustomEventFilenames()) {
-            if (CustomEventsConfig.getCustomEvent(customEventName) != null)
-                customEvents.add(CustomEventsConfig.getCustomEvent(customEventName));
-            else {
-//                Logger.warn("Could not find file " + customEventName); todo: might want to reenable this with an alternative for finding out if something was installed
-                allFilesDownloaded = false;
-            }
+        List<String> filenames = contentPackagesConfigFields.getCustomEventFilenames();
+        for (String filename : filenames) {
+            CustomEventsConfigFields event = CustomEventsConfig.getCustomEvent(filename);
+            if (event != null) customEvents.add(event);
         }
+        allFilesDownloaded = !customEvents.isEmpty() && customEvents.size() == filenames.size();
+        // Sets isInstalled and isDownloaded now, so a bulk download run before the setup menu opens skips an installed package.
+        getContentState();
     }
 
     @Override
     protected ContentState getContentState() {
-        boolean allInstalled = true;
-        boolean someInstalled = false;
-
-        if (customEvents.isEmpty()) return ContentState.NOT_DOWNLOADED;
-
-        for (CustomEventsConfigFields customEventsConfigFields : customEvents) {
-            if (!customEventsConfigFields.isEnabled()) allInstalled = false;
-            if (customEventsConfigFields.isEnabled()) someInstalled = true;
+        isDownloaded = allFilesDownloaded;
+        if (!allFilesDownloaded) {
+            isInstalled = false;
+            return super.getContentState();
         }
 
-        if (allInstalled) {
-            isInstalled = true;
-            return ContentState.INSTALLED;
-        }
-        if (someInstalled) {
-            isInstalled = true;
-            return ContentState.PARTIALLY_INSTALLED;
-        }
-        if (allFilesDownloaded) {
-            isDownloaded = true;
-            return ContentState.NOT_INSTALLED;
-        }
-        return ContentState.NOT_DOWNLOADED;
+        int enabled = 0;
+        for (CustomEventsConfigFields event : customEvents)
+            if (event.isEnabled()) enabled++;
+
+        isInstalled = enabled > 0;
+        ContentState state = super.getContentState();
+        if (state == ContentState.INSTALLED && enabled < customEvents.size()) return ContentState.PARTIALLY_INSTALLED;
+        return state;
     }
 
     private void handleInstallation(Player player, boolean enable) {
+        if (bulkMemberTogglesLocked()) {
+            notify(player, DungeonsConfig.getContentToggleInProgressMessage());
+            return;
+        }
         String actionMessage = enable
                 ? DungeonsConfig.getEventsInstallingMessage().replace("$count", String.valueOf(customEvents.size()))
                 : DungeonsConfig.getEventsUninstallingMessage().replace("$count", String.valueOf(customEvents.size()));
-        Logger.sendMessage(player, actionMessage);
+        notify(player, actionMessage);
 
-        List<CompletableFuture<Void>> futures = customEvents.stream()
-                .map(customItem -> customItem.setEnabledAndSave(enable))
-                .toList();
+        notify(player, DungeonsConfig.getEventsSavingMessage().replace("$count", String.valueOf(customEvents.size())));
 
-        Logger.sendMessage(player, DungeonsConfig.getEventsSavingMessage().replace("$count", String.valueOf(customEvents.size())));
+        submitBulkMemberSaves(player, customEvents, enable, DungeonsConfig.getEventsReloadingMessage());
+    }
 
-        reloadAfterConfigurationSaves(
-                player,
-                futures,
-                DungeonsConfig.getEventsReloadingMessage(),
-                "event");
+    @Override
+    protected ItemStack getPartiallyInstalledItemStack() {
+        return generateItemStackWithIcon(
+                List.of(DungeonsConfig.getBundledContentPartialLine1(),
+                        DungeonsConfig.getBundledContentPartialLine2(),
+                        DungeonsConfig.getBundledContentPartialLine3()),
+                Material.ORANGE_STAINED_GLASS_PANE,
+                NightbreakSetupIcons.MODEL_GRAY_X);
     }
 
     @Override
@@ -82,6 +79,15 @@ public class EventsPackage extends EMPackage {
     @Override
     public void doUninstall(Player player) {
         handleInstallation(player, false);
+    }
+
+    @Override
+    public void doDownload(Player player) {
+        if (!allFilesDownloaded || isOutOfDate()) {
+            super.doDownload(player);
+            return;
+        }
+        handleInstallation(player, true);
     }
 
     @Override

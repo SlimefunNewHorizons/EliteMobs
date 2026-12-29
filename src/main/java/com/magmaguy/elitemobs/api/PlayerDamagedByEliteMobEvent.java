@@ -3,11 +3,14 @@ package com.magmaguy.elitemobs.api;
 import com.magmaguy.elitemobs.collateralminecraftchanges.PlayerDeathMessageByEliteMob;
 import com.magmaguy.elitemobs.combatsystem.ArmorDefenseCalculator;
 import com.magmaguy.elitemobs.combatsystem.CombatDamageContext;
+import com.magmaguy.elitemobs.combatsystem.EliteThorns;
 import com.magmaguy.elitemobs.combatsystem.LevelScaling;
 import com.magmaguy.elitemobs.combatsystem.PotionCombatModifierCalculator;
 import com.magmaguy.elitemobs.config.MobCombatSettingsConfig;
 import com.magmaguy.elitemobs.config.SkillsConfig;
 import com.magmaguy.elitemobs.entitytracker.EntityTracker;
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatRules;
+import com.magmaguy.elitemobs.advancedcombat.AdvancedCombatRuntime;
 import com.magmaguy.elitemobs.mobconstructor.EliteEntity;
 import com.magmaguy.elitemobs.mobconstructor.custombosses.CustomBossEntity;
 import com.magmaguy.elitemobs.playerdata.ElitePlayerInventory;
@@ -22,9 +25,12 @@ import com.magmaguy.elitemobs.skills.bonuses.skills.armor.*;
 import com.magmaguy.elitemobs.skills.bonuses.skills.hoes.DeathsEmbraceSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.maces.DivineShieldSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.spears.PhalanxSkill;
+import com.magmaguy.elitemobs.skills.bonuses.skills.staves.BattlemagesGuardSkill;
+import com.magmaguy.elitemobs.skills.bonuses.skills.staves.PhoenixMantleSkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.swords.ParrySkill;
 import com.magmaguy.elitemobs.skills.bonuses.skills.swords.RiposteSkill;
-import com.magmaguy.elitemobs.testing.CombatSimulator;
+import com.magmaguy.elitemobs.skills.bonuses.skills.wands.ArcaneWardSkill;
+import com.magmaguy.elitemobs.skills.bonuses.skills.wands.SpellMirrorSkill;
 import com.magmaguy.elitemobs.utils.DebugMessage;
 import com.magmaguy.elitemobs.utils.EventCaller;
 import com.magmaguy.magmacore.util.AttributeManager;
@@ -45,7 +51,9 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.potion.PotionEffect;
 
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -204,7 +212,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             // Evasion - chance to completely dodge
             if (skill instanceof EvasionSkill evasion) {
                 if (evasion.tryEvade(player, this)) {
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                     setCancelled(true);
                     return true;
@@ -225,7 +232,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             if (skill instanceof FortifySkill fortify) {
                 double modifiedDamage = fortify.modifyIncomingDamage(player, getDamage());
                 setSkillModifiedDamage(modifiedDamage);
-                skill.incrementProcCount(player);
                 continue;
             }
 
@@ -238,7 +244,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 double modifiedDamage = reactiveShielding.modifyIncomingDamage(player, getDamage());
                 if (modifiedDamage != getDamage()) {
                     setSkillModifiedDamage(modifiedDamage);
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
                 continue;
@@ -267,8 +272,7 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
 
             // SecondWind - heal when health drops below threshold
             if (skill instanceof SecondWindSkill secondWind) {
-                double newHealthPercent = (player.getHealth() - getDamage()) / player.getMaxHealth();
-                secondWind.checkTrigger(player, newHealthPercent);
+                secondWind.afterHit(player, entityDamageByEntityEvent);
                 continue;
             }
 
@@ -277,7 +281,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 boolean fatal = player.getHealth() - getDamage() <= 0;
                 if (fatal) {
                     if (lastStand.preventDeath(player, getDamage())) {
-                        skill.incrementProcCount(player);
                         SkillBonus.sendSkillActionBar(player, skill);
                         setCancelled(true);
                         return true;
@@ -291,7 +294,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 double modifiedDamage = ironStance.modifyIncomingDamage(player, getDamage(), this);
                 if (modifiedDamage != getDamage()) {
                     setSkillModifiedDamage(modifiedDamage);
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
                 continue;
@@ -302,7 +304,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 double modifiedDamage = grit.modifyIncomingDamage(player, getDamage(), this);
                 if (modifiedDamage != getDamage()) {
                     setSkillModifiedDamage(modifiedDamage);
-                    skill.incrementProcCount(player);
                     SkillBonus.sendSkillActionBar(player, skill);
                 }
                 continue;
@@ -330,6 +331,16 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             setSkillModifiedDamage(phalanxDamage);
         }
 
+        // Staff and wand defensive skills
+        if (SpellMirrorSkill.tryMirror(player, this, getDamage())) {
+            setCancelled(true);
+            return true;
+        }
+        double guardedDamage = BattlemagesGuardSkill.applyGuard(player, this, getDamage());
+        if (guardedDamage != getDamage()) setSkillModifiedDamage(guardedDamage);
+        double wardedDamage = ArcaneWardSkill.applyWard(player, this, getDamage());
+        if (wardedDamage != getDamage()) setSkillModifiedDamage(wardedDamage);
+
         // Check death prevention skills from weapon types
         if (player.getHealth() - getDamage() <= 0) {
             if (DeathsEmbraceSkill.preventDeath(player)) {
@@ -337,6 +348,10 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 return true;
             }
             if (DivineShieldSkill.preventDeath(player, getDamage())) {
+                setCancelled(true);
+                return true;
+            }
+            if (PhoenixMantleSkill.preventDeath(player)) {
                 setCancelled(true);
                 return true;
             }
@@ -360,7 +375,6 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
      * multiplier and heal the player on hit.
      */
     private double processPassiveDefensiveSkill(SkillBonus skill, int skillLevel) {
-        skill.incrementProcCount(player); // Track activation
         return 1.0 - SkillBonus.clampDefensiveReduction(skill.getBonusValue(skillLevel));
     }
 
@@ -418,23 +432,27 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             double scaledDamage = baseDamage * skillAdjustment * gearAdjustment;
 
             // 5. Distance attenuation for explosions (creeper, ghast)
-            if (eliteEntity.getLivingEntity() != null && player.isValid() &&
-                    player.getLocation().getWorld().equals(eliteEntity.getLivingEntity().getWorld())) {
-                if (eliteEntity.getLivingEntity().getType().equals(EntityType.CREEPER)) {
+            if (eliteEntity.getLivingEntity() != null && player.isValid()) {
+                if (eliteEntity.getLivingEntity().getType().equals(EntityType.CREEPER)
+                        && player.getWorld().equals(eliteEntity.getLivingEntity().getWorld())) {
                     Creeper creeper = (Creeper) eliteEntity.getLivingEntity();
                     double distance = player.getLocation().distance(eliteEntity.getLivingEntity().getLocation());
                     double distanceAttenuation = Math.max(0, 1 - distance / creeper.getExplosionRadius());
                     scaledDamage *= distanceAttenuation;
                 } else if (eliteEntity.getLivingEntity().getType().equals(EntityType.GHAST) &&
-                        event.getDamager().getType().equals(EntityType.FIREBALL)) {
-                    double distance = player.getLocation().distance(eliteEntity.getLivingEntity().getLocation());
-                    double distanceAttenuation = Math.max(0, 1 - distance / ((Fireball) event.getDamager()).getYield());
+                        event.getDamager().getType().equals(EntityType.FIREBALL)
+                        && player.getWorld().equals(event.getDamager().getWorld())) {
+                    Fireball fireball = (Fireball) event.getDamager();
+                    double distance = player.getLocation().distance(fireball.getLocation());
+                    double distanceAttenuation = fireball.getYield() > 0
+                            ? Math.max(0, 1 - distance / fireball.getYield()) : 0;
                     scaledDamage *= distanceAttenuation;
                 }
             }
 
-            // 6. Resistance potion effect (percentage-based)
-            double potionMultiplier = PotionCombatModifierCalculator.getIncomingDamageMultiplier(player);
+            // 6. Source Strength/Weakness and target Resistance (percentage-based)
+            double potionMultiplier = PotionCombatModifierCalculator.getCombinedDamageMultiplier(
+                    eliteEntity.getLivingEntity(), player);
 
             // 7. Boss damage multiplier (for custom bosses with increased damage)
             double customBossDamageMultiplier = eliteEntity.getDamageMultiplier();
@@ -460,7 +478,13 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
 
             // 8. 1-shot protection
             double actualMaxHealth = AttributeManager.getAttributeValue(player, "generic_max_health");
-            double finalDamage = Math.min(preCapDamage, actualMaxHealth - 1);
+            // [Beta] Advanced Combat System expands the health reservoir, not incoming damage. Remove only
+            // its flat health increase so ordinary skill and plugin bonuses still contribute to
+            // the same one-shot ceiling they provided before the player entered the mode.
+            double oneShotProtectionMaxHealth = AdvancedCombatRuntime.isActive(player)
+                    ? AdvancedCombatRules.ordinaryMaximumHealth(actualMaxHealth)
+                    : actualMaxHealth;
+            double finalDamage = Math.min(preCapDamage, oneShotProtectionMaxHealth - 1);
 
             // Per-player diagnostic breakdown (toggle with /em debug)
             if (DebugMessage.isDebugEnabled(player)) {
@@ -514,9 +538,9 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                 DebugMessage.send(player, "§7× max(scaledDamage, 1) = §f"
                         + String.format("%.2f", Math.max(scaledDamage, 1))
                         + " §8(floor so trivial hits still register 1)");
-                DebugMessage.send(player, "§7× Potion multiplier (incoming) = §f"
+                DebugMessage.send(player, "§7× Potion multiplier (source → target) = §f"
                         + String.format("%.3f", potionMultiplier)
-                        + " §8(resistance/weakness on you)");
+                        + " §8(source strength/weakness × your resistance)");
                 DebugMessage.send(player, "§7× Per-mob damageMultiplier = §f"
                         + String.format("%.3f", customBossDamageMultiplier)
                         + " §8(eliteEntity.getDamageMultiplier(); per-boss YAML 'damageMultiplier')");
@@ -528,8 +552,8 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
                         + " §8(" + configKey + " in MobCombatSettings.yml)");
                 DebugMessage.send(player, "§e── Result ──");
                 DebugMessage.send(player, "§7Pre-cap product = §f" + String.format("%.2f", preCapDamage));
-                DebugMessage.send(player, "§71-shot cap (actualMaxHP − 1 = "
-                        + String.format("%.2f", actualMaxHealth - 1) + ") → final = §f"
+                DebugMessage.send(player, "§71-shot cap (pre-mode maxHP − 1 = "
+                        + String.format("%.2f", oneShotProtectionMaxHealth - 1) + ") → final = §f"
                         + String.format("%.2f", finalDamage));
                 DebugMessage.send(player, "§a⇒ Formula returns: §f" + String.format("%.2f", finalDamage)
                         + " §8(may still be adjusted by blocking/bypass/skill bonuses after this)");
@@ -548,9 +572,20 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             }
         }
 
+        /** Elite hits that can set off Thorns, held until MONITOR confirms nothing cancelled them. */
+        private static final Map<EntityDamageByEntityEvent, EliteEntity> PENDING_THORNS_TRIGGERS = new IdentityHashMap<>();
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void triggerThorns(EntityDamageByEntityEvent event) {
+            EliteEntity eliteEntity = PENDING_THORNS_TRIGGERS.remove(event);
+            if (eliteEntity == null || event.isCancelled() || !(event.getEntity() instanceof Player player)) return;
+            EliteThorns.onEliteHitPlayer(player, eliteEntity);
+        }
+
         @EventHandler
         public void onEliteDamagePlayer(EntityDamageByEntityEvent event) {
             CombatDamageContext.DamageOverride damageOverride = CombatDamageContext.consumeEliteToPlayer();
+            boolean powerDamage = !CombatDamageContext.isUnflagged(damageOverride);
             boolean bypass = damageOverride.bypass();
             double specialMultiplier = damageOverride.specialMultiplier();
 
@@ -584,7 +619,7 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             boolean blocking = false;
 
             //Blocking reduces melee damage and nullifies most ranged damage at the cost of shield durability
-            if (player.isBlocking() || (com.magmaguy.elitemobs.testing.CombatSimulator.isTestingActive() && com.magmaguy.elitemobs.testing.CombatSimulator.isBlockingOverride())) {
+            if (player.isBlocking()) {
                 blocking = true;
                 damageBlockingShield(player);
 
@@ -599,13 +634,14 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
 
             //Calculate the damage for the event
             double newDamage = eliteToPlayerDamageFormula(player, eliteEntity, event, specialMultiplier);
+            // A projectile spawned with the Lua custom_damage option deals exactly that damage instead of the
+            // level-scaled formula, the same unscaled meaning deal_custom_damage(amount) has. Shield blocking
+            // and power bypass below still take precedence.
+            double customProjectileDamage = projectile == null ? -1
+                    : com.magmaguy.elitemobs.powers.meta.ProjectileTagger.getProjectileCustomDamage(projectile);
+            boolean customProjectileDamageApplied = customProjectileDamage >= 0 && Double.isFinite(customProjectileDamage);
+            if (customProjectileDamageApplied) newDamage = customProjectileDamage;
             double damageAfterFormula = newDamage;
-            // Test damage override: bypass defense formula during automated testing
-            boolean testOverrideHit = CombatSimulator.isTestingActive() && CombatSimulator.getTestDamageOverride() >= 0;
-            if (testOverrideHit) {
-                newDamage = CombatSimulator.getTestDamageOverride();
-            }
-            double damageAfterTestOverride = newDamage;
             //Blocking reduces damage by 80%
             if (blocking)
                 newDamage = newDamage - newDamage * MobCombatSettingsConfig.getBlockingDamageReduction();
@@ -636,9 +672,9 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
             if (DebugMessage.isDebugEnabled(player)) {
                 DebugMessage.send(player, "§6── Post-formula adjustments ──");
                 DebugMessage.send(player, "§7After formula: §f" + String.format("%.2f", damageAfterFormula));
-                if (testOverrideHit)
-                    DebugMessage.send(player, "§7Test override (CombatSimulator) forced damage to §f"
-                            + String.format("%.2f", damageAfterTestOverride));
+                if (customProjectileDamageApplied)
+                    DebugMessage.send(player, "§7Projectile custom_damage replaced the formula damage with §f"
+                            + String.format("%.2f", customProjectileDamage));
                 if (blocking)
                     DebugMessage.send(player, "§7Blocking (× " + String.format("%.2f", 1 - MobCombatSettingsConfig.getBlockingDamageReduction())
                             + ", blockingDamageReduction=" + String.format("%.2f", MobCombatSettingsConfig.getBlockingDamageReduction())
@@ -691,10 +727,20 @@ public class PlayerDamagedByEliteMobEvent extends EliteDamageEvent {
 
             //Set the final damage value
             event.setDamage(EntityDamageEvent.DamageModifier.BASE, newDamage);
+            // Setting BASE does not recalculate Bukkit's original absorption allocation.
+            // Allocate the current shield against the final elite hit, not the raw vanilla hit.
+            if (event.isApplicable(EntityDamageEvent.DamageModifier.ABSORPTION))
+                event.setDamage(EntityDamageEvent.DamageModifier.ABSORPTION,
+                        -Math.min(player.getAbsorptionAmount(), Math.max(0D, newDamage)));
 
-            //Deal with the player getting killed todo: this is a bit busted, fix
-            if (player.getHealth() - event.getDamage() <= 0)
-                PlayerDeathMessageByEliteMob.addDeadPlayer(player, PlayerDeathMessageByEliteMob.initializeDeathMessage(player, eliteEntity));
+            PlayerDeathMessageByEliteMob.recordHit(event, eliteEntity);
+
+            // Thorns answers the hits vanilla Thorns reacts to, melee and projectiles, not power damage.
+            boolean meleeHit = projectile == null && event.getDamager() instanceof LivingEntity
+                    && event.getCause() == EntityDamageEvent.DamageCause.ENTITY_ATTACK;
+            boolean projectileHit = projectile != null && event.getCause() == EntityDamageEvent.DamageCause.PROJECTILE;
+            if (!powerDamage && newDamage > 0D && (meleeHit || projectileHit))
+                PENDING_THORNS_TRIGGERS.put(event, eliteEntity);
 
         }
 

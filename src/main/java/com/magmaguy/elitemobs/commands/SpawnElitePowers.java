@@ -4,10 +4,8 @@ import com.magmaguy.elitemobs.powers.meta.ElitePower;
 import com.magmaguy.magmacore.command.AdvancedCommand;
 import com.magmaguy.magmacore.command.CommandData;
 import com.magmaguy.magmacore.command.SenderType;
-import com.magmaguy.magmacore.command.arguments.EntityTypeCommandArgument;
 import com.magmaguy.magmacore.command.arguments.IntegerCommandArgument;
 import com.magmaguy.magmacore.command.arguments.ListStringCommandArgument;
-import org.bukkit.entity.EntityType;
 
 import java.util.List;
 import java.util.Optional;
@@ -16,7 +14,7 @@ public class SpawnElitePowers extends AdvancedCommand {
     public SpawnElitePowers() {
         super(List.of("spawn"));
         addLiteral("elite");
-        addArgument("entityType", new EntityTypeCommandArgument());
+        addArgument("entityType", new EliteEntityTypeCommandArgument());
         addArgument("level", new IntegerCommandArgument("<level>"));
         addVarargsArgument("powers", new ListStringCommandArgument(ElitePower.getElitePowers().keySet().stream().toList(),"<powers>"));
         setUsage("/em spawn elite <entityType> <level> <power1> <power2> <power3> <...>");
@@ -27,12 +25,14 @@ public class SpawnElitePowers extends AdvancedCommand {
 
     @Override
     public void execute(CommandData commandData) {
+        Integer parsedLevel = commandData.getIntegerArgument("level");
+        if (parsedLevel == null) return;
         String powersArg = commandData.getStringSequenceArgument("powers");
         Optional<String> powers = (powersArg == null || powersArg.isBlank()) ? Optional.empty() : Optional.of(powersArg.trim());
         SpawnCommand.spawnEliteEntityTypeCommand(
                 commandData.getPlayerSender(),
-                EntityType.valueOf(commandData.getStringArgument("entityType")),
-                commandData.getIntegerArgument("level"),
+                EliteEntityTypeCommandArgument.parse(commandData.getStringArgument("entityType")),
+                parsedLevel,
                 powers);
     }
 }
